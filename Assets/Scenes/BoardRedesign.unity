@@ -33276,8 +33276,8 @@ MonoBehaviour:
   phaseInterval: 8
   fightsToWin: 3
   boardMin: {x: -35, y: -25}
-  boardMax: {x: 25, y: 50}
-  surfaceHeight: 0
+  boardMax: {x: 18.5, y: 50}
+  surfaceHeight: 1.75
   bossText: {fileID: 4489608995914877300}
   normalColor: {r: 0.8862746, g: 0.854902, b: 0.7607844, a: 1}
   bossName: DEALER
