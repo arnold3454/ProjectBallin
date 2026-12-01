@@ -15,12 +15,6 @@ public sealed class BallSkillEffects : MonoBehaviour
 
     private void ApplyImpactEffects(Collider target)
     {
-        if (SkillTreeManager.GlassUnlocked && Random.value < SkillTreeManager.GlassShatterChance)
-        {
-            Destroy(gameObject);
-            return;
-        }
-
         if (!SkillTreeManager.DotUnlocked)
             return;
 

@@ -4,7 +4,7 @@ using UnityEngine.InputSystem;
 
 /// <summary>
 /// Shows the start screen where the player picks a ball type, then holds that choice for
-/// the rest of the game: points multiplier, weight, speed, looks, and split abilities. The game
+/// the rest of the game: points multiplier, weight, speed, looks, and abilities. The game
 /// is paused until a ball is chosen.
 /// </summary>
 public class BallTypeManager : MonoBehaviour
@@ -15,10 +15,17 @@ public class BallTypeManager : MonoBehaviour
     public static bool IsSelecting { get; private set; }
 
     [Header("Split Ball")]
-    [Tooltip("Seconds between splits for the Split ball or the Split Ball skill-tree ability.")]
+    [Tooltip("Seconds between splits for the Split ball or the Split Ball skill-tree ability. Editable in the Inspector.")]
     [SerializeField, Min(0f)] private float splitCooldown = 3f;
     [Tooltip("The Split ball can't duplicate while this many balls are already on the table.")]
     [SerializeField, Min(2)] private int maxBalls = 8;
+
+    [Header("Glass Ball")]
+    [Tooltip("Seconds between uses of the Glass Ball skill-tree ability. Editable in the Inspector.")]
+    [SerializeField, Min(0f)] private float glassCooldown = 10f;
+    [SerializeField] private GameObject glassPiecesPrefab;
+    [Tooltip("Initial launch speed for the eight Glass Ball pieces, in units per second.")]
+    [SerializeField, Min(0f)] private float glassPiecesLaunchSpeed = 8f;
 
     [Header("UI Prefabs")]
     [SerializeField] private GameObject screenPrefab;
@@ -33,8 +40,11 @@ public class BallTypeManager : MonoBehaviour
     private Material ballMaterial;
     private PhysicsMaterial ballPhysicsMaterial;
     private float nextSplitTime;
+    private float nextGlassTime;
     private int splitsUsed;
     private bool choiceMade;
+    private const Key GlassKey = Key.Q;
+    private const int GlassPieceCount = 8;
 
     public BallTypeInfo Current => current;
 
@@ -126,7 +136,7 @@ public class BallTypeManager : MonoBehaviour
             return;
         }
 
-        UpdateSplit();
+        UpdateAbilities();
     }
 
     private void HandleSelectKeys()
@@ -207,7 +217,7 @@ public class BallTypeManager : MonoBehaviour
             ApplyBounciness(ballCollider);
         }
 
-        if (SkillTreeManager.HasBallImpactEffects && !ball.TryGetComponent(out BallSkillEffects _))
+        if (SkillTreeManager.DotUnlocked && !ball.TryGetComponent(out BallSkillEffects _))
             ball.AddComponent<BallSkillEffects>();
     }
 
@@ -225,7 +235,7 @@ public class BallTypeManager : MonoBehaviour
             if (ball.TryGetComponent(out Collider ballCollider))
                 ApplyBounciness(ballCollider);
 
-            if (SkillTreeManager.HasBallImpactEffects && !ball.TryGetComponent(out BallSkillEffects _))
+            if (SkillTreeManager.DotUnlocked && !ball.TryGetComponent(out BallSkillEffects _))
                 ball.AddComponent<BallSkillEffects>();
         }
     }
@@ -280,53 +290,95 @@ public class BallTypeManager : MonoBehaviour
         return material;
     }
 
-    private void UpdateSplit()
+    private void UpdateAbilities()
     {
         bool skillSplit = SkillTreeManager.SplitUnlocked;
-        bool active = current != null && current.Type == BallType.Split || skillSplit;
+        bool splitActive = current != null && current.Type == BallType.Split || skillSplit;
+        bool glassActive = SkillTreeManager.GlassUnlocked;
+        bool active = splitActive || glassActive;
         if (splitHud != null)
             splitHud.SetVisible(active);
 
-        if (!active)
-            return;
-
-        // Time stops for the pause menu, level-up choice and game over, so one check covers them all.
-        if (Time.timeScale <= 0f)
+        if (!active || Time.timeScale <= 0f)
             return;
 
         // Splits are per ball: once nothing is in play, the next ball launched gets a fresh set.
-        if (CountBallsInPlay() == 0)
+        int ballsInPlay = CountBallsInPlay();
+        if (ballsInPlay == 0)
             splitsUsed = 0;
 
         int splitsPerBall = UpgradeManager.Instance != null ? UpgradeManager.Instance.SplitsPerBall : UpgradeManager.BaseSplitsPerBall;
         int splitsLeft = Mathf.Max(0, splitsPerBall - splitsUsed);
-        float wait = nextSplitTime - Time.time;
-        string key = $"[{BallTypeInfo.SplitKey}]";
+        float splitWait = nextSplitTime - Time.time;
+        float glassWait = nextGlassTime - Time.time;
+        bool hasBallInPlay = ballsInPlay > 0;
+        string status = "";
+        bool abilityReady = false;
 
-        if (!skillSplit && splitsLeft <= 0)
-            splitHud.SetStatus($"{key} No splits left this ball", new Color(0.6f, 0.6f, 0.65f));
-        else if (wait > 0f)
-            splitHud.SetStatus(skillSplit
-                ? $"{key} Split in {wait:0.0}s"
-                : $"{key} Split in {wait:0.0}s  ({splitsLeft} left)", new Color(0.7f, 0.72f, 0.8f));
-        else
-            splitHud.SetStatus(skillSplit
-                ? $"{key} Split ready"
-                : $"{key} Split ready  ({splitsLeft} left)", new Color(0.55f, 0.7f, 1f));
+        if (splitActive)
+        {
+            if (!skillSplit && splitsLeft <= 0)
+            {
+                status = $"[{BallTypeInfo.SplitKey}] No splits left this ball";
+            }
+            else if (splitWait > 0f)
+            {
+                status = skillSplit
+                    ? $"[{BallTypeInfo.SplitKey}] Split in {splitWait:0.0}s"
+                    : $"[{BallTypeInfo.SplitKey}] Split in {splitWait:0.0}s  ({splitsLeft} left)";
+            }
+            else
+            {
+                status = skillSplit
+                    ? $"[{BallTypeInfo.SplitKey}] Split ready"
+                    : $"[{BallTypeInfo.SplitKey}] Split ready  ({splitsLeft} left)";
+                abilityReady = true;
+            }
+        }
 
-        if ((!skillSplit && splitsLeft <= 0) || wait > 0f || Keyboard.current == null ||
-            !Keyboard.current[BallTypeInfo.SplitKey].wasPressedThisFrame)
+        if (glassActive)
+        {
+            if (status.Length > 0)
+                status += "\n";
+
+            if (glassWait > 0f)
+            {
+                status += $"[{GlassKey}] Shatter in {glassWait:0.0}s";
+            }
+            else
+            {
+                status += hasBallInPlay
+                    ? $"[{GlassKey}] Shatter ready"
+                    : $"[{GlassKey}] No ball in play";
+                abilityReady |= hasBallInPlay;
+            }
+        }
+
+        splitHud.SetStatus(
+            status,
+            abilityReady ? new Color(0.55f, 0.7f, 1f) : new Color(0.6f, 0.6f, 0.65f));
+
+        if (Keyboard.current == null)
             return;
 
-        if (GameObject.FindGameObjectsWithTag("Ball").Length >= maxBalls)
-            return;
-
-        // Only spend a split and start the cooldown if a ball was actually split.
-        if (BallSplitter.TrySplit())
+        if (splitActive && (skillSplit || splitsLeft > 0) && splitWait <= 0f &&
+            Keyboard.current[BallTypeInfo.SplitKey].wasPressedThisFrame &&
+            GameObject.FindGameObjectsWithTag("Ball").Length < maxBalls &&
+            BallSplitter.TrySplit())
         {
             nextSplitTime = Time.time + splitCooldown;
             if (!skillSplit)
                 splitsUsed++;
+        }
+
+        if (glassActive && glassWait <= 0f && Keyboard.current[GlassKey].wasPressedThisFrame)
+        {
+            Rigidbody ball = FindFastestBallInPlay();
+            if (ball != null && TrySpawnGlassPieces(ball))
+            {
+                Destroy(ball.gameObject);
+                nextGlassTime = Time.time + glassCooldown;
+            }
         }
     }
 
@@ -397,5 +449,60 @@ public class BallTypeManager : MonoBehaviour
         return index >= 0 && index < ballTypesByType.Length
             ? ballTypesByType[index]
             : null;
+    }
+
+    private static Rigidbody FindFastestBallInPlay()
+    {
+        Rigidbody fastest = null;
+        foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
+        {
+            if (!ball.TryGetComponent(out Rigidbody body) || body.isKinematic)
+                continue;
+
+            if (fastest == null || body.linearVelocity.sqrMagnitude > fastest.linearVelocity.sqrMagnitude)
+                fastest = body;
+        }
+
+        return fastest;
+    }
+
+    private bool TrySpawnGlassPieces(Rigidbody sourceBall)
+    {
+        if (glassPiecesPrefab == null)
+        {
+            Debug.LogError("BallTypeManager requires a Glass Pieces prefab to use the Glass Ball ability.", this);
+            return false;
+        }
+
+        Collider sourceCollider = sourceBall.GetComponent<Collider>();
+        float sourceRadius = sourceCollider != null
+            ? Mathf.Max(sourceCollider.bounds.extents.x, sourceCollider.bounds.extents.z)
+            : 0f;
+
+        for (int i = 0; i < GlassPieceCount; i++)
+        {
+            float angle = 2f * Mathf.PI * i / GlassPieceCount;
+            Vector3 direction = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
+            Vector3 spawnPosition = sourceBall.position + direction * sourceRadius;
+            GameObject piece = Instantiate(glassPiecesPrefab, spawnPosition, Quaternion.identity);
+
+            Collider pieceCollider = piece.GetComponent<Collider>();
+            float pieceRadius = pieceCollider != null
+                ? Mathf.Max(pieceCollider.bounds.extents.x, pieceCollider.bounds.extents.z)
+                : 0f;
+            piece.transform.position = sourceBall.position + direction * (sourceRadius + pieceRadius + 0.1f);
+
+            Rigidbody pieceBody = piece.GetComponent<Rigidbody>();
+            if (pieceBody == null)
+                pieceBody = piece.AddComponent<Rigidbody>();
+
+            if (!piece.TryGetComponent(out BallPieceProjectile _))
+                piece.AddComponent<BallPieceProjectile>();
+
+            pieceBody.linearVelocity = direction * glassPiecesLaunchSpeed;
+            pieceBody.angularVelocity = Vector3.zero;
+        }
+
+        return true;
     }
 }

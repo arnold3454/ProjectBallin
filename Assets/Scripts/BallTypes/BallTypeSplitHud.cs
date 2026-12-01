@@ -1,7 +1,7 @@
 using TMPro;
 using UnityEngine;
 
-/// <summary>Serialized UI reference for the Split ball cooldown indicator.</summary>
+/// <summary>Serialized UI reference for ball ability cooldown indicators.</summary>
 public class BallTypeSplitHud : MonoBehaviour
 {
     [SerializeField] private TextMeshProUGUI statusLabel;
