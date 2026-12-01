@@ -60,7 +60,6 @@ public sealed class SkillTreeManager : MonoBehaviour
     [SerializeField] private Node[] nodes = CreateDefaultNodes();
 
     [Header("Corner Skill Tuning")]
-    [SerializeField, Range(0f, 1f)] private float glassShatterChance = 0.05f;
     [SerializeField, Min(0f)] private float dotTickInterval = 1f;
     [SerializeField, Min(1)] private int dotTickCount = 9;
     [SerializeField, Min(0f)] private float dotInitialDamageFraction = 0.25f;
@@ -127,8 +126,6 @@ public sealed class SkillTreeManager : MonoBehaviour
     public static bool SplitUnlocked => IsSkillTreeActive && Instance.HasEffect(SkillEffect.Split);
     public static bool DotUnlocked => IsSkillTreeActive && Instance.HasEffect(SkillEffect.DamageOverTime);
     public static bool GlassUnlocked => IsSkillTreeActive && Instance.HasEffect(SkillEffect.Glass);
-    public static bool HasBallImpactEffects => DotUnlocked || GlassUnlocked;
-    public static float GlassShatterChance => IsSkillTreeActive ? Instance.glassShatterChance : 0f;
     public static float DotTickInterval => IsSkillTreeActive ? Instance.dotTickInterval : 1f;
     public static int DotTickCount => IsSkillTreeActive ? Instance.dotTickCount : 0;
     public static float DotInitialDamageFraction => IsSkillTreeActive ? Instance.dotInitialDamageFraction : 0f;
@@ -680,7 +677,7 @@ public sealed class SkillTreeManager : MonoBehaviour
             {
                 id = "glass",
                 title = "Glass Ball",
-                description = "All balls gain 25% damage and score, with a 5% chance to shatter on impact.",
+                description = "All balls gain 25% damage and score. Press Q to shatter the fastest ball in play into eight pieces; cooldown adjustable on BallTypeManager.",
                 effect = SkillEffect.Glass,
                 prerequisites = new[] { "damage" },
                 rankCosts = new[] { 2 },

@@ -37,12 +37,13 @@ public sealed class BallSkillEffects : MonoBehaviour
             return;
         }
 
-        ApplyDamageOverTime(collision.collider);
+        ApplyImpactEffects(collision.collider);
+
     }
 
     private void OnTriggerEnter(Collider other)
     {
-        ApplyDamageOverTime(other);
+        ApplyImpactEffects(other);
     }
 
     private bool IsShatteringHit(Collision collision)
@@ -62,7 +63,8 @@ public sealed class BallSkillEffects : MonoBehaviour
         return Random.value < SkillTreeManager.GlassShatterChance;
     }
 
-    private static void ApplyDamageOverTime(Collider target)
+    private void ApplyImpactEffects(Collider target)
+
     {
         if (!SkillTreeManager.DotUnlocked)
             return;

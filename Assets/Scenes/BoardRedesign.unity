@@ -3863,6 +3863,10 @@ MonoBehaviour:
   maxBalls: 20
   splitSound: {fileID: 8300000, guid: de64ecc692fd6454196f27a7f8291d54, type: 3}
   splitVolume: 1
+  glassCooldown: 10
+  glassPiecesPrefab: {fileID: 3816347338915311795, guid: a3483ef7b802d3b4192432a03646be90, type: 3}
+  glassPiecesLaunchSpeed: 20
+
   screenPrefab: {fileID: 8878247809454548861, guid: c19cc46e929d2774fa19a899e4430a21, type: 3}
   splitHudPrefab: {fileID: 8834057467108829132, guid: 3926273fb86611242983e0946db32dff, type: 3}
   ballTypes:
@@ -9352,7 +9356,8 @@ MonoBehaviour:
     view: {fileID: 5000000702}
   - id: split
     title: Split Ball
-    description: 'All balls can split into two by Pressing E. '
+    description: All balls can split into two by pressing E. Cooldown adjustable
+      on BallTypeManager.
     effect: 7
     prerequisites:
     - bounciness
@@ -9373,8 +9378,8 @@ MonoBehaviour:
     view: {fileID: 5000000902}
   - id: glass
     title: Glass Ball
-    description: All balls gain 25% damage and score, with a 5% chance to shatter
-      on impact.
+    description: All balls gain 25% damage and score. Press Q to shatter the fastest
+      ball in play into eight pieces; cooldown adjustable on BallTypeManager.
     effect: 9
     prerequisites:
     - damage
@@ -9392,7 +9397,6 @@ MonoBehaviour:
     rankValues: []
     startNode: 0
     view: {fileID: 5000001102}
-  glassShatterChance: 0.05
   dotTickInterval: 1
   dotTickCount: 9
   dotInitialDamageFraction: 0.25
