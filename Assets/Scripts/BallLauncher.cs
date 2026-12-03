@@ -298,10 +298,6 @@ public class BallLauncher : MonoBehaviour
         body.linearVelocity = Vector3.zero;
         body.angularVelocity = Vector3.zero;
 
-        // A Glass ball can't shatter on its way up the lane.
-        if (body.TryGetComponent(out BallSkillEffects skillEffects))
-            skillEffects.StartLaunchGrace();
-
         float speedMultiplier = 1f;
         if (UpgradeManager.Instance != null)
             speedMultiplier *= UpgradeManager.Instance.BallSpeedMultiplier;

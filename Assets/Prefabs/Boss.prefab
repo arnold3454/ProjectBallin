@@ -206,6 +206,9 @@ MonoBehaviour:
   phaseName: Club
   lampColor: {r: 0.2, g: 0.9, b: 0.3, a: 1}
   intensity: 0.5
+  loopClip: {fileID: 0}
+  loopVolume: 0.6
+  loopFadeTime: 0.5
   spawnIntervalLight: 1.3
   spawnIntervalHeavy: 0.25
   maxChipsLight: 5
