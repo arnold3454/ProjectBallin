@@ -6,6 +6,13 @@ TagManager:
   tags:
   - Ball
   - Killzone
+  - Bouncer
+  - Wall
+  - Board
+  - Item
+  - BossTrigger
+  - DropGate
+  - Enemy1
   layers:
   - Default
   - TransparentFX
