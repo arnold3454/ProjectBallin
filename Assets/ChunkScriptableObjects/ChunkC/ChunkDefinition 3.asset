@@ -18,4 +18,4 @@ MonoBehaviour:
   weight: 1
   allowRepeat: 1
   allowRandomRotation: 0
-  localPositionOffset: {x: 0, y: 0, z: 0}
+  localPositionOffset: {x: 0, y: -2, z: 0}
