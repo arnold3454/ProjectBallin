@@ -1,26 +1,29 @@
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// A round portal on the board. When a ball rolls into it, the board pauses and a minigame
-/// scene is loaded on top of it. When the minigame calls <see cref="ReturnToBoard"/>, the
-/// minigame scene is unloaded and the ball is spat back out down the board as a mirror image
-/// of how it went in: it leaves from the opposite side of the portal, keeps its sideways
-/// direction, and has its motion up the table turned back down it.
+/// A round portal on the board. When a ball rolls into it, the board pauses and a random
+/// minigame the player hasn't beaten yet this run is loaded on top of it. Once every minigame
+/// is beaten the portal closes: it hides and lets balls roll over it. When the minigame calls
+/// <see cref="ReturnToBoard(bool)"/>, the minigame scene is unloaded and the ball is spat back
+/// out down the board as a mirror image of how it went in: it leaves from the opposite side of
+/// the portal, keeps its sideways direction, and has its motion up the table turned back down it.
 /// </summary>
 /// <remarks>
 /// The portal's own axes describe the board: +Z is up the table, +X is across it and +Y is
 /// the board's normal. The board stays loaded underneath the minigame, so the score, timer
-/// and every other ball are exactly as they were when play resumes. The minigame scene has
-/// to be in the build settings.
+/// and every other ball are exactly as they were when play resumes. The minigame scenes have
+/// to be in the build settings. Beaten minigames are shared by every portal and forgotten when
+/// a new run starts, that is whenever a scene is loaded on its own rather than on top.
 /// </remarks>
 [RequireComponent(typeof(Collider))]
 public class MinigamePortal : MonoBehaviour
 {
-    [Header("Minigame")]
-    [Tooltip("Scene loaded on top of the board when a ball enters. Must be in the build settings.")]
-    [SerializeField] private string minigameSceneName = "Minigame1";
+    [Header("Minigames")]
+    [Tooltip("Minigame scenes this portal can send the player to. Each visit loads one at random that hasn't been beaten yet this run. Every scene must be in the build settings.")]
+    [SerializeField] private string[] minigameSceneNames = { "Minigame1" };
 
     [Header("Exit")]
     [Tooltip("Exit speed as a multiple of the speed the ball went in at.")]
@@ -41,7 +44,31 @@ public class MinigamePortal : MonoBehaviour
     /// <summary>True while a minigame is open on top of the board. Board input checks this.</summary>
     public static bool IsMinigameOpen => Active != null;
 
+    // Minigames beaten this run, by scene name. Shared so no portal offers one again.
+    private static readonly HashSet<string> defeatedMinigames = new HashSet<string>();
+
+    /// <summary>True once the player has beaten this minigame in the current run.</summary>
+    public static bool IsDefeated(string sceneName) => defeatedMinigames.Contains(sceneName);
+
+    /// <summary>True while this portal still has a minigame the player hasn't beaten this run.</summary>
+    public bool HasMinigameLeft
+    {
+        get
+        {
+            foreach (string scene in minigames)
+            {
+                if (!defeatedMinigames.Contains(scene))
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
     private Collider trigger;
+    private readonly List<string> minigames = new List<string>();
+    private string currentMinigame;
+    private bool closed;
     private Rigidbody heldBall;
     private Renderer[] hiddenRenderers;
     private CollisionDetectionMode heldDetectionMode;
@@ -59,13 +86,52 @@ public class MinigamePortal : MonoBehaviour
 
     // Statics survive between play sessions when domain reload is turned off.
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-    private static void ResetStatics() => Active = null;
+    private static void ResetStatics()
+    {
+        Active = null;
+        defeatedMinigames.Clear();
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+        SceneManager.sceneLoaded += OnSceneLoaded;
+    }
+
+    private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        // Minigames load on top of the board. A scene loaded on its own (the board from the
+        // title screen, or a restart) starts a new run, so every minigame is on offer again.
+        if (mode == LoadSceneMode.Single)
+            defeatedMinigames.Clear();
+    }
 
     private void Awake()
     {
         trigger = GetComponent<Collider>();
         if (!trigger.isTrigger)
             Debug.LogWarning($"Minigame portal '{name}' needs its collider set to Is Trigger.", this);
+
+        foreach (string scene in minigameSceneNames)
+        {
+            if (string.IsNullOrEmpty(scene))
+                continue;
+
+            if (!Application.CanStreamedLevelBeLoaded(scene))
+            {
+                Debug.LogError($"Minigame portal '{name}' lists '{scene}', which isn't in the build settings. It is skipped.", this);
+                continue;
+            }
+
+            if (!minigames.Contains(scene))
+                minigames.Add(scene);
+        }
+
+        if (minigames.Count == 0)
+            Debug.LogError($"Minigame portal '{name}' has no minigame scenes it can load.", this);
+    }
+
+    private void Update()
+    {
+        // Close once the last minigame is beaten, through this portal or another one.
+        if (!closed && !IsMinigameOpen && !HasMinigameLeft)
+            Close();
     }
 
     private void OnDestroy()
@@ -93,6 +159,13 @@ public class MinigamePortal : MonoBehaviour
         if (GameTimer.Instance != null && GameTimer.Instance.IsGameOver)
             return;
 
+        currentMinigame = PickMinigame();
+        if (currentMinigame == null)
+        {
+            Close();
+            return;
+        }
+
         RecordEntry(ball, other);
         HoldBall(ball);
 
@@ -107,13 +180,53 @@ public class MinigamePortal : MonoBehaviour
     /// Closes the open minigame and puts its ball back on the board. Minigames call this when
     /// they're done. Returns false if no minigame was opened from a portal.
     /// </summary>
-    public static bool ReturnToBoard()
+    /// <param name="defeated">
+    /// True when the player beat the minigame: no portal sends them to it again this run.
+    /// False when they left without beating it, so it can come up again.
+    /// </param>
+    public static bool ReturnToBoard(bool defeated)
     {
         if (Active == null)
             return false;
 
+        if (defeated && !string.IsNullOrEmpty(Active.currentMinigame))
+            defeatedMinigames.Add(Active.currentMinigame);
+
         Active.BeginReturn();
         return true;
+    }
+
+    /// <summary>A random minigame this portal offers that hasn't been beaten yet, or null if none is left.</summary>
+    private string PickMinigame()
+    {
+        int available = 0;
+        foreach (string scene in minigames)
+        {
+            if (!defeatedMinigames.Contains(scene))
+                available++;
+        }
+
+        if (available == 0)
+            return null;
+
+        int pick = Random.Range(0, available);
+        foreach (string scene in minigames)
+        {
+            if (!defeatedMinigames.Contains(scene) && pick-- == 0)
+                return scene;
+        }
+
+        return null;
+    }
+
+    /// <summary>Every minigame is beaten: hide the portal and let balls roll over it.</summary>
+    private void Close()
+    {
+        closed = true;
+        trigger.enabled = false;
+
+        foreach (Renderer portalRenderer in GetComponentsInChildren<Renderer>())
+            portalRenderer.enabled = false;
     }
 
     private void RecordEntry(Rigidbody ball, Collider ballCollider)
@@ -159,10 +272,10 @@ public class MinigamePortal : MonoBehaviour
 
     private IEnumerator LoadMinigame()
     {
-        AsyncOperation load = SceneManager.LoadSceneAsync(minigameSceneName, LoadSceneMode.Additive);
+        AsyncOperation load = SceneManager.LoadSceneAsync(currentMinigame, LoadSceneMode.Additive);
         if (load == null)
         {
-            Debug.LogError($"Minigame portal '{name}' couldn't load '{minigameSceneName}'. Is it in the build settings?", this);
+            Debug.LogError($"Minigame portal '{name}' couldn't load '{currentMinigame}'. Is it in the build settings?", this);
             ReleaseBall();
             yield break;
         }
@@ -171,7 +284,7 @@ public class MinigamePortal : MonoBehaviour
         yield return load;
 
         // Make it the active scene so anything the minigame spawns lands in it and is unloaded with it.
-        minigameScene = SceneManager.GetSceneByName(minigameSceneName);
+        minigameScene = SceneManager.GetSceneByName(currentMinigame);
         if (minigameScene.IsValid())
             SceneManager.SetActiveScene(minigameScene);
     }
@@ -236,6 +349,7 @@ public class MinigamePortal : MonoBehaviour
 
         heldBall = null;
         hiddenRenderers = null;
+        currentMinigame = null;
         returning = false;
         Active = null;
 

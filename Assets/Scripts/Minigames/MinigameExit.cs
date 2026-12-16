@@ -3,8 +3,10 @@ using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// Lives in a minigame scene. Its <see cref="GoBack"/> is wired to the minigame's Go Back button
-/// and hands play back to the board through the portal that opened the minigame.
+/// Lives in a minigame scene and hands play back to the board through the portal that opened
+/// the minigame. <see cref="GoBack"/> leaves without beating it (the Go Back button), so a portal
+/// can send the player to it again. A minigame calls <see cref="Win"/> when the player beats it,
+/// and no portal sends them to it again this run.
 /// </summary>
 public class MinigameExit : MonoBehaviour
 {
@@ -21,10 +23,21 @@ public class MinigameExit : MonoBehaviour
             localEventSystem.gameObject.SetActive(false);
     }
 
-    /// <summary>Closes the minigame and returns to the board. Hooked up to the Go Back button.</summary>
-    public void GoBack()
+    /// <summary>
+    /// Closes the minigame without beating it and returns to the board. Hooked up to the Go Back
+    /// button. The minigame can come up again.
+    /// </summary>
+    public void GoBack() => Leave(false);
+
+    /// <summary>
+    /// The player beat this minigame: closes it and returns to the board. No portal sends them
+    /// to it again this run. Call it from the minigame's own win check.
+    /// </summary>
+    public void Win() => Leave(true);
+
+    private void Leave(bool defeated)
     {
-        if (MinigamePortal.ReturnToBoard())
+        if (MinigamePortal.ReturnToBoard(defeated))
             return;
 
         Time.timeScale = 1f;
