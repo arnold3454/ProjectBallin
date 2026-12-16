@@ -13,11 +13,10 @@ MonoBehaviour:
   m_Name: DefaultBallType
   m_EditorClassIdentifier: Assembly-CSharp::BallTypeInfo
   type: 0
-  displayName: Default Ball
-  flavor: The standard pinball. Balanced weight, speed and bounce, with no tricks
-    and no penalties.
-  color: {r: 0.85, g: 0.87, b: 0.92, a: 1}
+  displayName: Bouncy Ball
+  flavor: "Every ball is a red bouncy ball: light and fast, with extra bounce, so it ricochets across the board. The ball you pick keeps all of this."
+  color: {r: 0.88, g: 0.1, b: 0.1, a: 1}
   pointsMultiplier: 1
-  weightMultiplier: 1
-  speedMultiplier: 1
-  bounciness: -1
+  weightMultiplier: 0.6
+  speedMultiplier: 1.25
+  bounciness: 0.7

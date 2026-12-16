@@ -10,15 +10,13 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 5ecd43ab3505e2a4eb13660b5842e2b7, type: 3}
-  m_Name: BouncyBallType
+  m_Name: BoosterBallType
   m_EditorClassIdentifier: Assembly-CSharp::BallTypeInfo
-  type: 1
-  displayName: Bouncy Ball
-  flavor: A ball specializing in speed. This red bouncy ball will allow the player
-    to ricochet it across the board. It has high speed, low weight, and increased
-    bounciness.
-  color: {r: 0.88, g: 0.1, b: 0.1, a: 1}
-  pointsMultiplier: 0.75
-  weightMultiplier: 0.6
-  speedMultiplier: 1.25
-  bounciness: 0.7
+  type: 4
+  displayName: Booster Ball
+  flavor: "A ball you can steer. While it rolls, an arrow circles it. Press E to fire the ball the way the arrow points. Every 5 seconds, as often as you like."
+  color: {r: 1, g: 0.55, b: 0.1, a: 1}
+  pointsMultiplier: 1
+  weightMultiplier: 1
+  speedMultiplier: 1
+  bounciness: -1

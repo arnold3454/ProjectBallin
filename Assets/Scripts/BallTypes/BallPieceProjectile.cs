@@ -39,7 +39,16 @@ public sealed class BallPieceProjectile : MonoBehaviour
         {
             Boss boss = target.GetComponentInParent<Boss>();
             if (boss != null)
+            {
                 boss.ApplySkillDamage(1f);
+            }
+            else
+            {
+                // Bumpers only react to the Ball tag, so a piece reports its hit itself.
+                Bouncer bumper = target.GetComponentInParent<Bouncer>();
+                if (bumper != null)
+                    bumper.RegisterPieceHit();
+            }
         }
 
         Destroy(gameObject);

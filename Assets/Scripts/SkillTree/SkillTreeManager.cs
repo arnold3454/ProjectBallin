@@ -657,7 +657,7 @@ public sealed class SkillTreeManager : MonoBehaviour
             {
                 id = "split",
                 title = "Split Ball",
-                description = "All balls can split into two using the Split key. The Split Ball cooldown is adjustable on BallTypeManager.",
+                description = "All balls can split into two: press R (E with the Split Ball, with no limit per ball). The Split Ball cooldown is adjustable on BallTypeManager.",
                 effect = SkillEffect.Split,
                 prerequisites = new[] { "bounciness" },
                 rankCosts = new[] { 2 },

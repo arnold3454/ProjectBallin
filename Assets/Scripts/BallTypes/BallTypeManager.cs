@@ -1,11 +1,14 @@
+using System;
 using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// Shows the start screen where the player picks a ball type, then holds that choice for
-/// the rest of the game: points multiplier, weight, speed, looks, and abilities. The game
-/// is paused until a ball is chosen.
+/// Every ball is the bouncy default ball. The start screen offers three ball types that each
+/// add an ability on the ability key (E): Split duplicates the ball, Glass shatters it into
+/// pieces that hit everything nearby, and Booster fires it along a circling arrow. This holds
+/// the choice for the rest of the game: points multiplier, weight, speed, looks, and abilities.
+/// The game is paused until a ball is chosen.
 /// </summary>
 public class BallTypeManager : MonoBehaviour
 {
@@ -13,6 +16,13 @@ public class BallTypeManager : MonoBehaviour
 
     /// <summary>True while the start screen is up. Gameplay scripts should ignore input until it clears.</summary>
     public static bool IsSelecting { get; private set; }
+
+    /// <summary>Key for the Split Ball skill-tree ability when the chosen ball's own ability already uses E.</summary>
+    public const Key SkillSplitKey = Key.R;
+
+    [Header("Default Ball")]
+    [Tooltip("The bouncy ball every run starts with. Its stats apply to every ball, and the chosen type's multipliers stack on top.")]
+    [SerializeField] private BallTypeInfo defaultBall;
 
     [Header("Split Ball")]
     [Tooltip("Seconds between splits for the Split ball or the Split Ball skill-tree ability. Editable in the Inspector.")]
@@ -26,39 +36,59 @@ public class BallTypeManager : MonoBehaviour
     [SerializeField, Range(0f, 1f)] private float splitVolume = 1f;
 
     [Header("Glass Ball")]
-    [Tooltip("Seconds between uses of the Glass Ball skill-tree ability. Editable in the Inspector.")]
+    [Tooltip("Seconds between uses of the Glass Ball skill-tree ability (Q). The Glass ball type's own shatter has no cooldown: it uses up the ball.")]
     [SerializeField, Min(0f)] private float glassCooldown = 10f;
     [SerializeField] private GameObject glassPiecesPrefab;
     [Tooltip("Initial launch speed for the eight Glass Ball pieces, in units per second.")]
     [SerializeField, Min(0f)] private float glassPiecesLaunchSpeed = 8f;
 
+    [Header("Booster Ball")]
+    [Tooltip("Seconds between boosts. Boosts are unlimited.")]
+    [SerializeField, Min(0f)] private float boosterCooldown = 5f;
+    [Tooltip("Speed the ball is fired at along the arrow, in units per second, before speed upgrades. A ball already moving faster keeps its speed.")]
+    [SerializeField, Min(0f)] private float boosterLaunchSpeed = 35f;
+    [Tooltip("How fast the arrow circles the ball, in degrees per second.")]
+    [SerializeField] private float boosterArrowSpinSpeed = 180f;
+    [Tooltip("Optional. Material for the arrow; Sprites/Default is used when empty.")]
+    [SerializeField] private Material boosterArrowMaterial;
 
     [Header("UI Prefabs")]
     [SerializeField] private GameObject screenPrefab;
     [SerializeField] private GameObject splitHudPrefab;
-    [Tooltip("Assign one asset for each ball type. They are matched by their BallType value.")]
+    [Tooltip("The start-screen choices in card order: keys 1, 2 and 3. Don't include the default ball.")]
     [SerializeField] private BallTypeInfo[] ballTypes;
 
     private BallTypeSelectScreen screen;
     private BallTypeSplitHud splitHud;
     private BallTypeInfo current;
-    private BallTypeInfo[] ballTypesByType;
     private Material ballMaterial;
+    private Color ballMaterialColor;
+    private Material arrowMaterial;
     private PhysicsMaterial ballPhysicsMaterial;
     private AudioSource audioSource;
     private float nextSplitTime;
     private float nextGlassTime;
+    private float nextBoostTime;
     private int splitsUsed;
     private bool choiceMade;
-    private const Key GlassKey = Key.Q;
+    private const Key SkillGlassKey = Key.Q;
     private const int GlassPieceCount = 8;
 
-    public BallTypeInfo Current => current;
+    /// <summary>The ball being played: the chosen type, or the default ball before a choice is made.</summary>
+    public BallTypeInfo Current => current != null ? current : defaultBall;
 
-    // Static so callers needn't null-check the manager. Scenes without one play as the default ball.
-    public static float PointsMultiplier => Instance != null && Instance.current != null ? Instance.current.PointsMultiplier : 1f;
-    public static float WeightMultiplier => Instance != null && Instance.current != null ? Instance.current.WeightMultiplier : 1f;
-    public static float SpeedMultiplier => Instance != null && Instance.current != null ? Instance.current.SpeedMultiplier : 1f;
+    // Static so callers needn't null-check the manager. Scenes without one play the prefab ball as-is.
+    public static float PointsMultiplier => Instance != null ? Instance.Combined(t => t.PointsMultiplier) : 1f;
+    public static float WeightMultiplier => Instance != null ? Instance.Combined(t => t.WeightMultiplier) : 1f;
+    public static float SpeedMultiplier => Instance != null ? Instance.Combined(t => t.SpeedMultiplier) : 1f;
+
+    /// <summary>True when the Booster ball's ability is off cooldown. The arrows dim while it recharges.</summary>
+    public static bool BoostReady => Instance != null && Time.time >= Instance.nextBoostTime;
+
+    public static float BoosterArrowSpinSpeed => Instance != null ? Instance.boosterArrowSpinSpeed : 180f;
+
+    /// <summary>Shared material for the Booster ball's arrows, created on first use.</summary>
+    public static Material BoosterArrowMaterial => Instance != null ? Instance.GetArrowMaterial() : null;
 
     private void Awake()
     {
@@ -81,13 +111,12 @@ public class BallTypeManager : MonoBehaviour
             return;
         }
 
-        if (!TryGetBallTypesByType(out ballTypesByType))
+        if (!ValidateBallTypes())
         {
             enabled = false;
             return;
         }
 
-        current = ballTypesByType[(int)BallType.Default];
         GameObject screenObject = Instantiate(screenPrefab, transform);
         screen = screenObject.GetComponent<BallTypeSelectScreen>();
         if (screen == null)
@@ -98,7 +127,7 @@ public class BallTypeManager : MonoBehaviour
             return;
         }
 
-        if (!screen.Initialize(ballTypesByType, Select))
+        if (!screen.Initialize(ballTypes, Select))
         {
             Debug.LogError("BallTypeManager could not initialize its selection screen prefab.", this);
             enabled = false;
@@ -134,6 +163,8 @@ public class BallTypeManager : MonoBehaviour
 
         if (ballMaterial != null)
             Destroy(ballMaterial);
+        if (arrowMaterial != null)
+            Destroy(arrowMaterial);
         if (ballPhysicsMaterial != null)
             Destroy(ballPhysicsMaterial);
     }
@@ -156,11 +187,17 @@ public class BallTypeManager : MonoBehaviour
             return;
 
         if (Keyboard.current.digit1Key.wasPressedThisFrame || Keyboard.current.numpad1Key.wasPressedThisFrame)
-            Select(BallType.Default);
+            SelectCard(0);
         else if (Keyboard.current.digit2Key.wasPressedThisFrame || Keyboard.current.numpad2Key.wasPressedThisFrame)
-            Select(BallType.Bouncy);
+            SelectCard(1);
         else if (Keyboard.current.digit3Key.wasPressedThisFrame || Keyboard.current.numpad3Key.wasPressedThisFrame)
-            Select(BallType.Split);
+            SelectCard(2);
+    }
+
+    private void SelectCard(int index)
+    {
+        if (index < ballTypes.Length)
+            Select(ballTypes[index].Type);
     }
 
     private void Select(BallType type)
@@ -168,19 +205,22 @@ public class BallTypeManager : MonoBehaviour
         if (choiceMade)
             return;
 
-        BallTypeInfo selected = GetBallType(type);
+        BallTypeInfo selected = Array.Find(ballTypes, info => info.Type == type);
         if (selected == null)
         {
             Debug.LogError($"No ball type asset is configured for {type}.", this);
             return;
         }
 
+        // A ball may already be waiting on the plunger from before the choice was made. It has
+        // the default ball's weight, so only the chosen type's part is still to be applied.
+        float defaultWeight = WeightMultiplier;
+
         choiceMade = true;
         current = selected;
 
-        // A ball may already be waiting on the plunger from before the choice was made.
         foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
-            ApplyTo(ball);
+            ApplyTo(ball, defaultWeight);
 
         screen.Hide();
         StartCoroutine(BeginPlay());
@@ -196,40 +236,39 @@ public class BallTypeManager : MonoBehaviour
         Time.timeScale = 1f;
     }
 
-    /// <summary>Gives a freshly spawned ball the look and physics of the chosen type.</summary>
+    /// <summary>Gives a freshly spawned ball the look, physics and ability of the chosen type.</summary>
     public static void Apply(GameObject ball)
     {
         if (Instance != null)
-            Instance.ApplyTo(ball);
+            Instance.ApplyTo(ball, 1f);
     }
 
-    private void ApplyTo(GameObject ball)
+    /// <param name="appliedWeight">Weight multiplier the ball's mass already includes.</param>
+    private void ApplyTo(GameObject ball, float appliedWeight)
     {
-        if (current == null || ball == null)
+        BallTypeInfo info = Current;
+        if (info == null || ball == null)
             return;
 
-        if (current.Type != BallType.Default)
+        if (ball.TryGetComponent(out Rigidbody body))
         {
-            // Called once per ball. The weight slider applies the same multiplier when it is moved.
-            if (ball.TryGetComponent(out Rigidbody body))
-                body.mass *= current.WeightMultiplier;
-
-            if (ball.TryGetComponent(out MeshRenderer ballRenderer))
-            {
-                if (ballMaterial == null)
-                    ballMaterial = CreateTintedMaterial(ballRenderer.sharedMaterial, current.Color);
-
-                ballRenderer.sharedMaterial = ballMaterial;
-            }
+            if (BallSettingsManager.Instance != null)
+                body.mass = BallSettingsManager.Instance.EffectiveWeight; // Includes the ball type's weight.
+            else if (appliedWeight > 0f)
+                body.mass *= WeightMultiplier / appliedWeight;
         }
+
+        if (ball.TryGetComponent(out MeshRenderer ballRenderer))
+            ballRenderer.sharedMaterial = GetBallMaterial(ballRenderer.sharedMaterial, info.Color);
 
         if (ball.TryGetComponent(out Collider ballCollider))
-        {
             ApplyBounciness(ballCollider);
-        }
 
         if (SkillTreeManager.DotUnlocked && !ball.TryGetComponent(out BallSkillEffects _))
             ball.AddComponent<BallSkillEffects>();
+
+        if (info.Type == BallType.Booster && !ball.TryGetComponent(out BoosterBallArrow _))
+            ball.AddComponent<BoosterBallArrow>();
     }
 
     /// <summary>Refreshes skills on balls that already exist after a tree purchase.</summary>
@@ -251,14 +290,27 @@ public class BallTypeManager : MonoBehaviour
         }
     }
 
+    /// <summary>The default ball's stat, times the chosen type's once one is picked.</summary>
+    private float Combined(Func<BallTypeInfo, float> stat)
+    {
+        float value = defaultBall != null ? stat(defaultBall) : 1f;
+        if (current != null)
+            value *= stat(current);
+        return value;
+    }
+
     private void ApplyBounciness(Collider ballCollider)
     {
+        float typeBounciness = current != null && current.Bounciness >= 0f
+            ? current.Bounciness
+            : defaultBall != null ? defaultBall.Bounciness : -1f;
+
         float skillMultiplier = SkillTreeManager.BouncinessMultiplier;
-        if (current.Bounciness < 0f && Mathf.Approximately(skillMultiplier, 1f))
+        if (typeBounciness < 0f && Mathf.Approximately(skillMultiplier, 1f))
             return;
 
-        float baseBounciness = current.Bounciness >= 0f
-            ? current.Bounciness
+        float baseBounciness = typeBounciness >= 0f
+            ? typeBounciness
             : ballCollider.sharedMaterial != null ? ballCollider.sharedMaterial.bounciness : 0f;
         float bounciness = Mathf.Clamp01(baseBounciness * skillMultiplier);
 
@@ -271,6 +323,45 @@ public class BallTypeManager : MonoBehaviour
         }
 
         ballCollider.sharedMaterial = ballPhysicsMaterial;
+    }
+
+    private Material GetBallMaterial(Material source, Color color)
+    {
+        if (ballMaterial != null && ballMaterialColor == color)
+            return ballMaterial;
+
+        // The colour changes once, when the choice is made. Select re-tints every ball right
+        // after, so nothing keeps using the old material.
+        Material previous = ballMaterial;
+        ballMaterial = CreateTintedMaterial(source, color);
+        ballMaterialColor = color;
+
+        if (previous != null)
+            Destroy(previous);
+
+        return ballMaterial;
+    }
+
+    private Material GetArrowMaterial()
+    {
+        if (arrowMaterial != null)
+            return arrowMaterial;
+
+        if (boosterArrowMaterial != null)
+        {
+            arrowMaterial = new Material(boosterArrowMaterial);
+            return arrowMaterial;
+        }
+
+        Shader shader = Shader.Find("Sprites/Default");
+        if (shader == null)
+        {
+            Debug.LogError("BallTypeManager could not find the Sprites/Default shader for the Booster arrow. Assign a Booster Arrow Material.", this);
+            return null;
+        }
+
+        arrowMaterial = new Material(shader) { name = "BoosterArrow" };
+        return arrowMaterial;
     }
 
     private static Material CreateTintedMaterial(Material source, Color color)
@@ -303,10 +394,15 @@ public class BallTypeManager : MonoBehaviour
 
     private void UpdateAbilities()
     {
+        BallType type = current != null ? current.Type : BallType.Default;
         bool skillSplit = SkillTreeManager.SplitUnlocked;
-        bool splitActive = current != null && current.Type == BallType.Split || skillSplit;
-        bool glassActive = SkillTreeManager.GlassUnlocked;
-        bool active = splitActive || glassActive;
+        bool splitActive = type == BallType.Split || skillSplit;
+        // The Split ball splits on E. Any other ball already uses E, so the skill-tree split moves to R.
+        Key splitKey = type == BallType.Split ? BallTypeInfo.AbilityKey : SkillSplitKey;
+        bool glassBall = type == BallType.Glass;
+        bool skillGlass = SkillTreeManager.GlassUnlocked;
+        bool boosterBall = type == BallType.Booster;
+        bool active = splitActive || glassBall || skillGlass || boosterBall;
         if (splitHud != null)
             splitHud.SetVisible(active);
 
@@ -322,45 +418,67 @@ public class BallTypeManager : MonoBehaviour
         int splitsLeft = Mathf.Max(0, splitsPerBall - splitsUsed);
         float splitWait = nextSplitTime - Time.time;
         float glassWait = nextGlassTime - Time.time;
+        float boostWait = nextBoostTime - Time.time;
         bool hasBallInPlay = ballsInPlay > 0;
         string status = "";
         bool abilityReady = false;
+        Key abilityKey = BallTypeInfo.AbilityKey;
 
         if (splitActive)
         {
             if (!skillSplit && splitsLeft <= 0)
             {
-                status = $"[{BallTypeInfo.SplitKey}] No splits left this ball";
+                status = $"[{splitKey}] No splits left this ball";
             }
             else if (splitWait > 0f)
             {
                 status = skillSplit
-                    ? $"[{BallTypeInfo.SplitKey}] Split in {splitWait:0.0}s"
-                    : $"[{BallTypeInfo.SplitKey}] Split in {splitWait:0.0}s  ({splitsLeft} left)";
+                    ? $"[{splitKey}] Split in {splitWait:0.0}s"
+                    : $"[{splitKey}] Split in {splitWait:0.0}s  ({splitsLeft} left)";
             }
             else
             {
                 status = skillSplit
-                    ? $"[{BallTypeInfo.SplitKey}] Split ready"
-                    : $"[{BallTypeInfo.SplitKey}] Split ready  ({splitsLeft} left)";
+                    ? $"[{splitKey}] Split ready"
+                    : $"[{splitKey}] Split ready  ({splitsLeft} left)";
                 abilityReady = true;
             }
         }
 
-        if (glassActive)
+        if (glassBall)
         {
-            if (status.Length > 0)
-                status += "\n";
+            AppendLine(ref status, hasBallInPlay
+                ? $"[{abilityKey}] Shatter ready"
+                : $"[{abilityKey}] Launch a ball to shatter");
+            abilityReady |= hasBallInPlay;
+        }
 
-            if (glassWait > 0f)
+        if (boosterBall)
+        {
+            if (boostWait > 0f)
             {
-                status += $"[{GlassKey}] Shatter in {glassWait:0.0}s";
+                AppendLine(ref status, $"[{abilityKey}] Boost in {boostWait:0.0}s");
             }
             else
             {
-                status += hasBallInPlay
-                    ? $"[{GlassKey}] Shatter ready"
-                    : $"[{GlassKey}] No ball in play";
+                AppendLine(ref status, hasBallInPlay
+                    ? $"[{abilityKey}] Boost ready"
+                    : $"[{abilityKey}] Launch a ball to boost");
+                abilityReady |= hasBallInPlay;
+            }
+        }
+
+        if (skillGlass)
+        {
+            if (glassWait > 0f)
+            {
+                AppendLine(ref status, $"[{SkillGlassKey}] Shatter in {glassWait:0.0}s");
+            }
+            else
+            {
+                AppendLine(ref status, hasBallInPlay
+                    ? $"[{SkillGlassKey}] Shatter ready"
+                    : $"[{SkillGlassKey}] No ball in play");
                 abilityReady |= hasBallInPlay;
             }
         }
@@ -373,7 +491,7 @@ public class BallTypeManager : MonoBehaviour
             return;
 
         if (splitActive && (skillSplit || splitsLeft > 0) && splitWait <= 0f &&
-            Keyboard.current[BallTypeInfo.SplitKey].wasPressedThisFrame &&
+            Keyboard.current[splitKey].wasPressedThisFrame &&
             GameObject.FindGameObjectsWithTag("Ball").Length < maxBalls &&
             BallSplitter.TrySplit())
         {
@@ -383,15 +501,20 @@ public class BallTypeManager : MonoBehaviour
             PlaySplitSound();
         }
 
-        if (glassActive && glassWait <= 0f && Keyboard.current[GlassKey].wasPressedThisFrame)
-        {
-            Rigidbody ball = FindFastestBallInPlay();
-            if (ball != null && TrySpawnGlassPieces(ball))
-            {
-                Destroy(ball.gameObject);
-                nextGlassTime = Time.time + glassCooldown;
-            }
-        }
+        // The Glass ball's shatter uses the ball up, which is its once-per-ball limit.
+        if (glassBall && Keyboard.current[abilityKey].wasPressedThisFrame)
+            TryShatterFastestBall();
+
+        if (boosterBall && boostWait <= 0f && Keyboard.current[abilityKey].wasPressedThisFrame && BoostBallsInPlay())
+            nextBoostTime = Time.time + boosterCooldown;
+
+        if (skillGlass && glassWait <= 0f && Keyboard.current[SkillGlassKey].wasPressedThisFrame && TryShatterFastestBall())
+            nextGlassTime = Time.time + glassCooldown;
+    }
+
+    private static void AppendLine(ref string status, string line)
+    {
+        status = status.Length > 0 ? status + "\n" + line : line;
     }
 
     private void PlaySplitSound()
@@ -400,6 +523,34 @@ public class BallTypeManager : MonoBehaviour
             return;
 
         audioSource.PlayOneShot(splitSound, splitVolume);
+    }
+
+    /// <summary>Fires every Booster ball in play along its arrow. Returns false if none was in play.</summary>
+    private bool BoostBallsInPlay()
+    {
+        float speedMultiplier = UpgradeManager.Instance != null ? UpgradeManager.Instance.BallSpeedMultiplier : 1f;
+        speedMultiplier *= SpeedMultiplier;
+        float speed = boosterLaunchSpeed * speedMultiplier;
+
+        bool boosted = false;
+        foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
+        {
+            if (ball.TryGetComponent(out BoosterBallArrow booster) && booster.Boost(speed))
+                boosted = true;
+        }
+
+        return boosted;
+    }
+
+    /// <summary>Breaks the fastest ball in play into Glass pieces. Returns false if nothing shattered.</summary>
+    private bool TryShatterFastestBall()
+    {
+        Rigidbody ball = FindFastestBallInPlay();
+        if (ball == null || !TrySpawnGlassPieces(ball))
+            return false;
+
+        Destroy(ball.gameObject);
+        return true;
     }
 
     /// <summary>Balls rolling on the table. A ball waiting on the plunger is kinematic and doesn't count.</summary>
@@ -415,14 +566,23 @@ public class BallTypeManager : MonoBehaviour
         return count;
     }
 
-    private bool TryGetBallTypesByType(out BallTypeInfo[] typesByType)
+    private bool ValidateBallTypes()
     {
-        int typeCount = (int)BallType.Split + 1;
-        typesByType = new BallTypeInfo[typeCount];
-
-        if (ballTypes == null || ballTypes.Length != typeCount)
+        if (defaultBall == null)
         {
-            Debug.LogError($"BallTypeManager expects {typeCount} ball type assets, but has {(ballTypes == null ? 0 : ballTypes.Length)}.", this);
+            Debug.LogError("BallTypeManager needs its Default Ball assigned.", this);
+            return false;
+        }
+
+        if (defaultBall.Type != BallType.Default)
+        {
+            Debug.LogError($"BallTypeManager's Default Ball '{defaultBall.name}' must have the Default type, not {defaultBall.Type}.", this);
+            return false;
+        }
+
+        if (ballTypes == null || ballTypes.Length == 0)
+        {
+            Debug.LogError("BallTypeManager has no ball types to choose from.", this);
             return false;
         }
 
@@ -435,40 +595,23 @@ public class BallTypeManager : MonoBehaviour
                 return false;
             }
 
-            int typeIndex = (int)info.Type;
-            if (typeIndex < 0 || typeIndex >= typeCount)
+            if (info.Type == BallType.Default)
             {
-                Debug.LogError($"Ball type asset '{info.name}' has an unsupported BallType value: {info.Type}.", this);
+                Debug.LogError($"Ball type asset '{info.name}' is the default ball. It goes in Default Ball, not in the choices.", this);
                 return false;
             }
 
-            if (typesByType[typeIndex] != null)
+            for (int j = 0; j < i; j++)
             {
-                Debug.LogError($"BallTypeManager has more than one asset assigned for {info.Type}.", this);
-                return false;
+                if (ballTypes[j].Type == info.Type)
+                {
+                    Debug.LogError($"BallTypeManager has more than one asset assigned for {info.Type}.", this);
+                    return false;
+                }
             }
-
-            typesByType[typeIndex] = info;
-        }
-
-        for (int i = 0; i < typesByType.Length; i++)
-        {
-            if (typesByType[i] != null)
-                continue;
-
-            Debug.LogError($"BallTypeManager has no asset assigned for {(BallType)i}.", this);
-            return false;
         }
 
         return true;
-    }
-
-    private BallTypeInfo GetBallType(BallType type)
-    {
-        int index = (int)type;
-        return index >= 0 && index < ballTypesByType.Length
-            ? ballTypesByType[index]
-            : null;
     }
 
     private static Rigidbody FindFastestBallInPlay()
@@ -526,4 +669,3 @@ public class BallTypeManager : MonoBehaviour
         return true;
     }
 }
-

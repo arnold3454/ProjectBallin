@@ -27,6 +27,13 @@ public class Bouncer : MonoBehaviour
             hitboxTrigger.BallHit -= BounceBall;
     }
 
+    /// <summary>A Glass ball piece hit the bumper. It scores like a ball hit; the piece breaks, so nothing bounces.</summary>
+    public void RegisterPieceHit()
+    {
+        if (ScoreManager.Instance != null)
+            ScoreManager.Instance.AddScore(1);
+    }
+
     private void BounceBall(Collider ballCollider)
     {
         Rigidbody ballBody = ballCollider.attachedRigidbody;
