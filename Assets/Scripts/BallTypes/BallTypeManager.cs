@@ -31,6 +31,8 @@ public class BallTypeManager : MonoBehaviour
     [SerializeField, Min(2)] private int maxBalls = 8;
 
     [Header("Audio")]
+    [Tooltip("Plays the ball-type sounds. Lives on its own child object so other managers on this object don't pick it up.")]
+    [SerializeField] private AudioSource audioSource;
     [Tooltip("Played when the player activates the Split ball's ability and a ball actually splits.")]
     [SerializeField] private AudioClip splitSound;
     [SerializeField, Range(0f, 1f)] private float splitVolume = 1f;
@@ -41,6 +43,8 @@ public class BallTypeManager : MonoBehaviour
     [SerializeField] private GameObject glassPiecesPrefab;
     [Tooltip("Initial launch speed for the eight Glass Ball pieces, in units per second.")]
     [SerializeField, Min(0f)] private float glassPiecesLaunchSpeed = 8f;
+    [Tooltip("The ring that marks the ball the next shatter will break. Starts disabled; turned on when Glass is chosen.")]
+    [SerializeField] private GlassShatterHighlight glassShatterHighlight;
 
     [Header("Booster Ball")]
     [Tooltip("Seconds between boosts. Boosts are unlimited.")]
@@ -49,23 +53,19 @@ public class BallTypeManager : MonoBehaviour
     [SerializeField, Min(0f)] private float boosterLaunchSpeed = 35f;
     [Tooltip("How fast the arrow circles the ball, in degrees per second.")]
     [SerializeField] private float boosterArrowSpinSpeed = 180f;
-    [Tooltip("Optional. Material for the arrow; Sprites/Default is used when empty.")]
-    [SerializeField] private Material boosterArrowMaterial;
 
-    [Header("UI Prefabs")]
-    [SerializeField] private GameObject screenPrefab;
-    [SerializeField] private GameObject splitHudPrefab;
+    [Header("UI")]
+    [Tooltip("The start screen, under this object in the hierarchy.")]
+    [SerializeField] private BallTypeSelectScreen screen;
+    [Tooltip("The ability status label, under this object in the hierarchy.")]
+    [SerializeField] private BallTypeSplitHud splitHud;
     [Tooltip("The start-screen choices in card order: keys 1, 2 and 3. Don't include the default ball.")]
     [SerializeField] private BallTypeInfo[] ballTypes;
 
-    private BallTypeSelectScreen screen;
-    private BallTypeSplitHud splitHud;
     private BallTypeInfo current;
     private Material ballMaterial;
     private Color ballMaterialColor;
-    private Material arrowMaterial;
     private PhysicsMaterial ballPhysicsMaterial;
-    private AudioSource audioSource;
     private float nextSplitTime;
     private float nextGlassTime;
     private float nextBoostTime;
@@ -87,9 +87,6 @@ public class BallTypeManager : MonoBehaviour
 
     public static float BoosterArrowSpinSpeed => Instance != null ? Instance.boosterArrowSpinSpeed : 180f;
 
-    /// <summary>Shared material for the Booster ball's arrows, created on first use.</summary>
-    public static Material BoosterArrowMaterial => Instance != null ? Instance.GetArrowMaterial() : null;
-
     private void Awake()
     {
         if (Instance != null && Instance != this)
@@ -100,49 +97,28 @@ public class BallTypeManager : MonoBehaviour
 
         Instance = this;
 
-        audioSource = gameObject.AddComponent<AudioSource>();
-        audioSource.playOnAwake = false;
-        audioSource.spatialBlend = 0f; // 2D sound
-
-        if (screenPrefab == null || splitHudPrefab == null)
+        if (screen == null || splitHud == null)
         {
-            Debug.LogError("BallTypeManager is missing its selection screen prefab or split HUD prefab reference.", this);
+            Debug.LogError("BallTypeManager is missing its selection screen or split HUD reference. Both sit under this object in the hierarchy.", this);
             enabled = false;
             return;
         }
+
+        if (audioSource == null)
+            Debug.LogWarning("BallTypeManager has no Audio Source assigned, so the split sound won't play.", this);
 
         if (!ValidateBallTypes())
         {
             enabled = false;
-            return;
-        }
-
-        GameObject screenObject = Instantiate(screenPrefab, transform);
-        screen = screenObject.GetComponent<BallTypeSelectScreen>();
-        if (screen == null)
-        {
-            Debug.LogError("BallTypeManager selection screen prefab is missing BallTypeSelectScreen.", this);
-            enabled = false;
-            Destroy(screenObject);
+            screen.Hide();
             return;
         }
 
         if (!screen.Initialize(ballTypes, Select))
         {
-            Debug.LogError("BallTypeManager could not initialize its selection screen prefab.", this);
+            Debug.LogError("BallTypeManager could not initialize its selection screen.", this);
             enabled = false;
-            Destroy(screen.gameObject);
-            return;
-        }
-
-        GameObject splitHudObject = Instantiate(splitHudPrefab, transform);
-        splitHud = splitHudObject.GetComponent<BallTypeSplitHud>();
-        if (splitHud == null)
-        {
-            Debug.LogError("BallTypeManager split HUD prefab is missing BallTypeSplitHud.", this);
-            enabled = false;
-            Destroy(splitHudObject);
-            Destroy(screen.gameObject);
+            screen.Hide();
             return;
         }
 
@@ -163,8 +139,6 @@ public class BallTypeManager : MonoBehaviour
 
         if (ballMaterial != null)
             Destroy(ballMaterial);
-        if (arrowMaterial != null)
-            Destroy(arrowMaterial);
         if (ballPhysicsMaterial != null)
             Destroy(ballPhysicsMaterial);
     }
@@ -223,8 +197,13 @@ public class BallTypeManager : MonoBehaviour
             ApplyTo(ball, defaultWeight);
 
         // Show which ball the next shatter would break.
-        if (selected.Type == BallType.Glass && !TryGetComponent(out GlassShatterHighlight _))
-            gameObject.AddComponent<GlassShatterHighlight>();
+        if (selected.Type == BallType.Glass)
+        {
+            if (glassShatterHighlight != null)
+                glassShatterHighlight.enabled = true;
+            else
+                Debug.LogWarning("BallTypeManager has no Glass Shatter Highlight assigned, so the shatter target isn't marked.", this);
+        }
 
         screen.Hide();
         StartCoroutine(BeginPlay());
@@ -268,14 +247,20 @@ public class BallTypeManager : MonoBehaviour
         if (ball.TryGetComponent(out Collider ballCollider))
             ApplyBounciness(ballCollider);
 
-        if (SkillTreeManager.DotUnlocked && !ball.TryGetComponent(out BallSkillEffects _))
-            ball.AddComponent<BallSkillEffects>();
-
-        if (info.Type == BallType.Booster && !ball.TryGetComponent(out BoosterBallArrow _))
-            ball.AddComponent<BoosterBallArrow>();
+        // The Ball prefab carries the arrow, switched off until Booster is chosen.
+        if (info.Type == BallType.Booster)
+        {
+            if (ball.TryGetComponent(out BoosterBallArrow booster))
+                booster.enabled = true;
+            else
+                Debug.LogWarning($"Ball '{ball.name}' has no BoosterBallArrow, so it gets no Booster arrow.", ball);
+        }
     }
 
-    /// <summary>Refreshes skills on balls that already exist after a tree purchase.</summary>
+    /// <summary>
+    /// Refreshes skills on balls that already exist after a tree purchase. Impact skills need
+    /// nothing here: the Ball prefab's BallSkillEffects checks what is unlocked on each hit.
+    /// </summary>
     public void RefreshSkillEffects()
     {
         if (ballPhysicsMaterial != null)
@@ -288,9 +273,6 @@ public class BallTypeManager : MonoBehaviour
         {
             if (ball.TryGetComponent(out Collider ballCollider))
                 ApplyBounciness(ballCollider);
-
-            if (SkillTreeManager.DotUnlocked && !ball.TryGetComponent(out BallSkillEffects _))
-                ball.AddComponent<BallSkillEffects>();
         }
     }
 
@@ -344,28 +326,6 @@ public class BallTypeManager : MonoBehaviour
             Destroy(previous);
 
         return ballMaterial;
-    }
-
-    private Material GetArrowMaterial()
-    {
-        if (arrowMaterial != null)
-            return arrowMaterial;
-
-        if (boosterArrowMaterial != null)
-        {
-            arrowMaterial = new Material(boosterArrowMaterial);
-            return arrowMaterial;
-        }
-
-        Shader shader = Shader.Find("Sprites/Default");
-        if (shader == null)
-        {
-            Debug.LogError("BallTypeManager could not find the Sprites/Default shader for the Booster arrow. Assign a Booster Arrow Material.", this);
-            return null;
-        }
-
-        arrowMaterial = new Material(shader) { name = "BoosterArrow" };
-        return arrowMaterial;
     }
 
     private static Material CreateTintedMaterial(Material source, Color color)
@@ -642,6 +602,12 @@ public class BallTypeManager : MonoBehaviour
             return false;
         }
 
+        if (!glassPiecesPrefab.TryGetComponent(out BallPieceProjectile _))
+        {
+            Debug.LogError("The Glass Pieces prefab needs a Rigidbody and a BallPieceProjectile.", glassPiecesPrefab);
+            return false;
+        }
+
         Collider sourceCollider = sourceBall.GetComponent<Collider>();
         float sourceRadius = sourceCollider != null
             ? Mathf.Max(sourceCollider.bounds.extents.x, sourceCollider.bounds.extents.z)
@@ -660,13 +626,7 @@ public class BallTypeManager : MonoBehaviour
                 : 0f;
             piece.transform.position = sourceBall.position + direction * (sourceRadius + pieceRadius + 0.1f);
 
-            Rigidbody pieceBody = piece.GetComponent<Rigidbody>();
-            if (pieceBody == null)
-                pieceBody = piece.AddComponent<Rigidbody>();
-
-            if (!piece.TryGetComponent(out BallPieceProjectile _))
-                piece.AddComponent<BallPieceProjectile>();
-
+            Rigidbody pieceBody = piece.GetComponent<Rigidbody>(); // BallPieceProjectile requires one.
             pieceBody.linearVelocity = direction * glassPiecesLaunchSpeed;
             pieceBody.angularVelocity = Vector3.zero;
         }

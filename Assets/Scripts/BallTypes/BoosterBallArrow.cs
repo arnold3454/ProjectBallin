@@ -1,10 +1,10 @@
 using UnityEngine;
-using UnityEngine.Rendering;
 
 /// <summary>
 /// The Booster ball's arrow. While the ball is in play a small arrow circles it, and the
-/// ability key fires the ball the way the arrow points. BallTypeManager adds this to every
-/// ball once Booster is chosen and owns the key and the cooldown.
+/// ability key fires the ball the way the arrow points. The Ball prefab carries this switched
+/// off, with the arrow as a child; BallTypeManager switches it on once Booster is chosen and
+/// owns the key and the cooldown.
 /// </summary>
 [RequireComponent(typeof(Rigidbody))]
 public sealed class BoosterBallArrow : MonoBehaviour
@@ -13,14 +13,12 @@ public sealed class BoosterBallArrow : MonoBehaviour
     private static readonly Color ReadyColor = new Color(1f, 0.6f, 0.1f, 1f);
     private static readonly Color RechargingColor = new Color(1f, 0.6f, 0.1f, 0.3f);
 
-    private static Mesh arrowMesh;
+    [Tooltip("The arrow under this ball. Its renderer starts off and is shown only while the ball is in play.")]
+    [SerializeField] private MeshRenderer arrowRenderer;
 
     private Rigidbody body;
     private Collider ballCollider;
-    // Kept outside the ball's hierarchy so the ball's spin doesn't turn it, and so a split
-    // copy of the ball gets an arrow of its own instead of a copy of this one.
-    private GameObject arrow;
-    private MeshRenderer arrowRenderer;
+    private Transform arrow;
     private MaterialPropertyBlock properties;
     private float angle;
 
@@ -41,91 +39,56 @@ public sealed class BoosterBallArrow : MonoBehaviour
         properties = new MaterialPropertyBlock();
         angle = Random.Range(0f, 360f);
 
-        arrow = new GameObject(name + " Booster Arrow");
-        arrow.AddComponent<MeshFilter>().sharedMesh = GetArrowMesh();
-        arrowRenderer = arrow.AddComponent<MeshRenderer>();
-        arrowRenderer.sharedMaterial = BallTypeManager.BoosterArrowMaterial;
-        arrowRenderer.shadowCastingMode = ShadowCastingMode.Off;
-        arrowRenderer.receiveShadows = false;
-        arrow.SetActive(false);
+        if (arrowRenderer == null)
+        {
+            Debug.LogError("BoosterBallArrow needs its arrow renderer assigned.", this);
+            return;
+        }
+
+        arrow = arrowRenderer.transform;
+        arrowRenderer.enabled = false;
     }
 
     private void OnDisable()
     {
-        if (arrow != null)
-            arrow.SetActive(false);
-    }
-
-    private void OnDestroy()
-    {
-        if (arrow != null)
-            Destroy(arrow);
+        if (arrowRenderer != null)
+            arrowRenderer.enabled = false;
     }
 
     private void LateUpdate()
     {
+        if (arrow == null)
+            return;
+
         // A ball parked on the plunger is kinematic: no arrow until it is launched.
         bool inPlay = !body.isKinematic;
-        if (arrow.activeSelf != inPlay)
-            arrow.SetActive(inPlay);
+        if (arrowRenderer.enabled != inPlay)
+            arrowRenderer.enabled = inPlay;
 
         if (!inPlay)
             return;
 
         angle = Mathf.Repeat(angle + BallTypeManager.BoosterArrowSpinSpeed * Time.deltaTime, 360f);
 
+        // The arrow is a child of the spinning ball, so its world rotation is set every frame and
+        // its scale is undone from the ball's: the arrow mesh is measured in ball radii.
         float radius = ballCollider != null ? ballCollider.bounds.extents.x : 0.5f * transform.lossyScale.x;
-        arrow.transform.SetPositionAndRotation(transform.position, Quaternion.LookRotation(Direction, Vector3.up));
-        arrow.transform.localScale = Vector3.one * radius;
+        arrow.SetPositionAndRotation(transform.position, Quaternion.LookRotation(Direction, Vector3.up));
+        arrow.localScale = Vector3.one * (radius / Mathf.Max(transform.lossyScale.x, 0.0001f));
 
         properties.SetColor(ColorId, BallTypeManager.BoostReady ? ReadyColor : RechargingColor);
         arrowRenderer.SetPropertyBlock(properties);
     }
 
-    /// <summary>Fires the ball along the arrow at least this fast. Returns false if the ball isn't in play.</summary>
+    /// <summary>Fires the ball along the arrow at least this fast. Returns false if the ball isn't in play or isn't a Booster.</summary>
     public bool Boost(float speed)
     {
-        if (body.isKinematic)
+        if (!enabled || body.isKinematic)
             return false;
 
         Vector3 velocity = body.linearVelocity;
         float currentSpeed = new Vector3(velocity.x, 0f, velocity.z).magnitude;
         body.linearVelocity = Direction * Mathf.Max(speed, currentSpeed) + Vector3.up * velocity.y;
         return true;
-    }
-
-    /// <summary>A flat arrow pointing along +Z, in units of the ball's radius, sitting just outside the ball.</summary>
-    private static Mesh GetArrowMesh()
-    {
-        if (arrowMesh != null)
-            return arrowMesh;
-
-        const float shaftHalfWidth = 0.14f;
-        const float headHalfWidth = 0.42f;
-        const float tail = 1.3f;
-        const float headBase = 1.9f;
-        const float tip = 2.6f;
-
-        arrowMesh = new Mesh
-        {
-            name = "BoosterArrow",
-            hideFlags = HideFlags.DontSave,
-            vertices = new[]
-            {
-                new Vector3(-shaftHalfWidth, 0f, tail),
-                new Vector3(shaftHalfWidth, 0f, tail),
-                new Vector3(shaftHalfWidth, 0f, headBase),
-                new Vector3(-shaftHalfWidth, 0f, headBase),
-                new Vector3(-headHalfWidth, 0f, headBase),
-                new Vector3(headHalfWidth, 0f, headBase),
-                new Vector3(0f, 0f, tip),
-            },
-            colors = new[] { Color.white, Color.white, Color.white, Color.white, Color.white, Color.white, Color.white },
-            // Clockwise seen from above. Sprites/Default draws both sides anyway.
-            triangles = new[] { 0, 3, 2, 0, 2, 1, 4, 6, 5 },
-        };
-        arrowMesh.RecalculateNormals();
-        arrowMesh.RecalculateBounds();
-        return arrowMesh;
     }
 }
