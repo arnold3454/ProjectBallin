@@ -222,6 +222,10 @@ public class BallTypeManager : MonoBehaviour
         foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
             ApplyTo(ball, defaultWeight);
 
+        // Show which ball the next shatter would break.
+        if (selected.Type == BallType.Glass && !TryGetComponent(out GlassShatterHighlight _))
+            gameObject.AddComponent<GlassShatterHighlight>();
+
         screen.Hide();
         StartCoroutine(BeginPlay());
     }
@@ -614,7 +618,8 @@ public class BallTypeManager : MonoBehaviour
         return true;
     }
 
-    private static Rigidbody FindFastestBallInPlay()
+    /// <summary>The ball a shatter would break now: the fastest one rolling on the table, or null.</summary>
+    public static Rigidbody FindFastestBallInPlay()
     {
         Rigidbody fastest = null;
         foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
