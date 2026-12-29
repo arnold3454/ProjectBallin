@@ -46,6 +46,8 @@ public class BallTypeManager : MonoBehaviour
     [SerializeField] private GlassShatterBlast glassShatterBlast;
     [Tooltip("The ring that marks the ball the next shatter will break. Starts disabled; turned on once Glass is owned.")]
     [SerializeField] private GlassShatterHighlight glassShatterHighlight;
+    [Tooltip("A Burst-fired Detonation Ball shatters on the next thing it touches. Above 0, it also shatters by itself after this many seconds if it has touched nothing.")]
+    [SerializeField, Min(0f)] private float detonationFuse = 0f;
     [Tooltip("The shards Shatter Shrapnel launches from a shatter.")]
     [SerializeField] private GameObject glassPiecesPrefab;
     [Tooltip("Launch speed of the Shatter Shrapnel shards, in units per second.")]
@@ -82,8 +84,6 @@ public class BallTypeManager : MonoBehaviour
     private PhysicsMaterial ballPhysicsMaterial;
     private float nextSplitTime;
     private float nextBoostTime;
-    private int splitsUsed;
-    private int shattersUsed;
     private bool choiceMade;
 
     /// <summary>The ball being played: the type chosen on the start screen, or the default ball.</summary>
@@ -99,8 +99,17 @@ public class BallTypeManager : MonoBehaviour
 
     public static float BoosterArrowSpinSpeed => Instance != null ? Instance.boosterArrowSpinSpeed : 180f;
 
-    /// <summary>True when the Glass ability has a shatter left for the balls in play.</summary>
-    public static bool ShatterReady => Instance != null && Instance.shattersUsed < Instance.ShattersPerBall;
+    /// <summary>Shatters this ball still has. Every ball counts its own.</summary>
+    public static int ShattersLeft(BallSkillEffects ball) =>
+        Instance != null && ball != null ? Mathf.Max(0, Instance.ShattersPerBall - ball.ShattersUsed) : 0;
+
+    /// <summary>Splits this ball still has. Every ball counts its own.</summary>
+    public static int SplitsLeft(BallSkillEffects ball) =>
+        Instance != null && ball != null ? Mathf.Max(0, Instance.SplitsPerBall - ball.SplitsUsed) : 0;
+
+    /// <summary>The ball the Glass key would shatter now, or null. The shatter ring marks it.</summary>
+    public static Rigidbody FindShatterTarget() =>
+        Instance != null ? Instance.FindTarget(BallType.Glass, out _, out _) : null;
 
     /// <summary>The ball types with a working ability, in ability-key order.</summary>
     private IReadOnlyList<BallType> Abilities =>
@@ -422,13 +431,7 @@ public class BallTypeManager : MonoBehaviour
         if (!active)
             return;
 
-        // Uses are per ball: once nothing is in play, the next ball launched gets a fresh set.
         bool hasBallInPlay = CountBallsInPlay() > 0;
-        if (!hasBallInPlay)
-        {
-            splitsUsed = 0;
-            shattersUsed = 0;
-        }
 
         for (int slot = 0; slot < abilities.Count; slot++)
         {
@@ -497,31 +500,67 @@ public class BallTypeManager : MonoBehaviour
 
             case BallType.Glass:
             {
-                int left = Mathf.Max(0, ShattersPerBall - shattersUsed);
-                if (left <= 0)
-                    return $"[{key}] No shatters left this ball";
+                if (!hasBallInPlay)
+                    return $"[{key}] Launch a ball to shatter";
 
-                ready = hasBallInPlay;
-                return hasBallInPlay ? $"[{key}] Shatter ready  ({left} left)" : $"[{key}] Launch a ball to shatter";
+                // A Burst-fired Detonation Ball is about to shatter without the key.
+                string detonation = DescribeDetonation();
+
+                if (FindTarget(BallType.Glass, out int left, out int balls) == null)
+                    return $"[{key}] No shatters left{detonation}";
+
+                ready = true;
+                return $"[{key}] Shatter ready  {DescribeUses(left, balls)}{detonation}";
             }
 
             case BallType.Split:
             {
-                int left = Mathf.Max(0, SplitsPerBall - splitsUsed);
-                if (left <= 0)
-                    return $"[{key}] No splits left this ball";
+                if (!hasBallInPlay)
+                    return $"[{key}] Launch a ball to split";
+
+                if (FindTarget(BallType.Split, out int left, out int balls) == null)
+                    return $"[{key}] No splits left";
 
                 float wait = nextSplitTime - Time.time;
                 if (wait > 0f)
-                    return $"[{key}] Split in {wait:0.0}s  ({left} left)";
+                    return $"[{key}] Split in {wait:0.0}s  {DescribeUses(left, balls)}";
 
-                ready = hasBallInPlay;
-                return hasBallInPlay ? $"[{key}] Split ready  ({left} left)" : $"[{key}] Launch a ball to split";
+                ready = true;
+                return $"[{key}] Split ready  {DescribeUses(left, balls)}";
             }
 
             default:
                 return string.Empty;
         }
+    }
+
+    /// <summary>Uses left on the ball the key acts on, and how many balls still have some when it's more than that one.</summary>
+    private static string DescribeUses(int left, int balls)
+    {
+        return balls > 1 ? $"({left} left, {balls} balls)" : $"({left} left)";
+    }
+
+    /// <summary>The soonest shatter a Burst has set up, for the Glass line of the HUD. Empty when no ball is armed.</summary>
+    private static string DescribeDetonation()
+    {
+        bool armed = false;
+        float soonest = float.PositiveInfinity;
+        foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
+        {
+            if (!ball.TryGetComponent(out BallSkillEffects skills) || !skills.IsDetonating)
+                continue;
+
+            armed = true;
+            if (skills.HasFuse)
+                soonest = Mathf.Min(soonest, skills.FuseRemaining);
+        }
+
+        if (!armed)
+            return string.Empty;
+
+        // Its own line, in the countdown ring's orange.
+        string text = float.IsPositiveInfinity(soonest) ? "Detonates on next hit" : $"Detonation in {soonest:0.0}s";
+        return $"\n<color=#FF8A33>{text}</color>";
     }
 
     private void UseBurst()
@@ -539,7 +578,7 @@ public class BallTypeManager : MonoBehaviour
 
     private void UseGlass()
     {
-        Rigidbody ball = FindFastestBallInPlay();
+        Rigidbody ball = FindTarget(BallType.Glass, out _, out _);
         if (ball == null)
             return;
 
@@ -552,7 +591,7 @@ public class BallTypeManager : MonoBehaviour
         if (Time.time < nextSplitTime)
             return;
 
-        Rigidbody ball = FindFastestBallInPlay();
+        Rigidbody ball = FindTarget(BallType.Split, out _, out _);
         if (ball != null && Split(ball))
             nextSplitTime = Time.time + splitCooldown;
     }
@@ -566,8 +605,9 @@ public class BallTypeManager : MonoBehaviour
     }
 
     /// <summary>
-    /// A ball fired by a Burst has hit an obstacle or enemy. The Detonation Ball shatters it
-    /// there and the Splat Ball splits it, each using up one of the ability's uses.
+    /// A ball fired by a Burst has landed its hit. The Detonation Ball shatters it there and the
+    /// Splat Ball splits it, each using up one of that ball's uses. The Detonation Ball goes off
+    /// on anything solid; without it only an obstacle or enemy brings the ball here.
     /// </summary>
     public void TriggerArmedContact(Rigidbody ball)
     {
@@ -598,7 +638,8 @@ public class BallTypeManager : MonoBehaviour
         float speed = boosterLaunchSpeed * speedMultiplier;
 
         // The combo balls act on the first thing a boosted ball hits.
-        bool arm = SkillTreeManager.Has(SkillEffect.DetonationBall) || SkillTreeManager.Has(SkillEffect.SplatBall);
+        bool detonation = SkillTreeManager.Has(SkillEffect.DetonationBall);
+        bool arm = detonation || SkillTreeManager.Has(SkillEffect.SplatBall);
 
         bool boosted = false;
         foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
@@ -607,8 +648,8 @@ public class BallTypeManager : MonoBehaviour
                 continue;
 
             boosted = true;
-            if (arm && ball.TryGetComponent(out BallSkillEffects effects))
-                effects.Arm();
+            if (arm && ball.TryGetComponent(out BallSkillEffects skills))
+                skills.Arm(detonation && ShattersLeft(skills) > 0, detonationFuse);
         }
 
         return boosted;
@@ -617,16 +658,19 @@ public class BallTypeManager : MonoBehaviour
     /// <summary>
     /// Shatters a ball: everything within the blast takes a ball hit. Shard Slice makes what
     /// was hit bleed, Shatter Shrapnel launches shards, and the Shatter Ball splits the ball.
-    /// Returns false if no shatter was left.
+    /// Returns false if the ball had no shatter left.
     /// </summary>
     /// <param name="destroyOnFinalUse">The Glass ball's last shatter uses the ball up. The combo balls' doesn't.</param>
     private bool Shatter(Rigidbody ball, bool destroyOnFinalUse)
     {
-        int left = ShattersPerBall - shattersUsed;
+        if (!ball.TryGetComponent(out BallSkillEffects skills))
+            return false;
+
+        int left = ShattersLeft(skills);
         if (left <= 0)
             return false;
 
-        shattersUsed++;
+        skills.ShattersUsed++;
 
         Vector3 center = ball.position;
         float radius = glassShatterRadius * (1f + SkillTreeManager.Value(SkillEffect.BiggerPane));
@@ -676,19 +720,24 @@ public class BallTypeManager : MonoBehaviour
     /// <summary>Duplicates a ball, once or more with Further Division. Returns false if it couldn't split.</summary>
     private bool Split(Rigidbody ball)
     {
-        if (splitsUsed >= SplitsPerBall)
+        if (!ball.TryGetComponent(out BallSkillEffects skills) || SplitsLeft(skills) <= 0)
             return false;
 
         int room = maxBalls - GameObject.FindGameObjectsWithTag("Ball").Length;
         if (room <= 0)
             return false;
 
+        // Counted before the copies are made: they start with the uses this ball has left.
+        skills.SplitsUsed++;
+
         // Further Division's value is the number of extra balls. Without it a split adds one.
         int copies = Mathf.Max(1, Mathf.RoundToInt(SkillTreeManager.Value(SkillEffect.FurtherDivision)));
         if (!BallSplitter.TrySplit(ball, 0.1f, Mathf.Min(copies, room)))
+        {
+            skills.SplitsUsed--;
             return false;
+        }
 
-        splitsUsed++;
         PlaySplitSound();
         return true;
     }
@@ -759,7 +808,42 @@ public class BallTypeManager : MonoBehaviour
         return true;
     }
 
-    /// <summary>The ball a shatter or split would use now: the fastest one rolling on the table, or null.</summary>
+    /// <summary>
+    /// The ball a Glass or Split key press acts on: the ball rolling on the table with the most
+    /// uses of that ability left, and the fastest of those. So the key goes round the balls
+    /// rather than using one ball up first, and skips a ball that has none left.
+    /// </summary>
+    /// <param name="left">Uses that ball has left.</param>
+    /// <param name="ballsWithUses">How many balls in play still have a use.</param>
+    private Rigidbody FindTarget(BallType ability, out int left, out int ballsWithUses)
+    {
+        Rigidbody target = null;
+        left = 0;
+        ballsWithUses = 0;
+
+        foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
+        {
+            if (!ball.TryGetComponent(out Rigidbody body) || body.isKinematic || !ball.TryGetComponent(out BallSkillEffects skills))
+                continue;
+
+            int uses = ability == BallType.Glass ? ShattersLeft(skills) : SplitsLeft(skills);
+            if (uses <= 0)
+                continue;
+
+            ballsWithUses++;
+            bool better = target == null || uses > left ||
+                          (uses == left && body.linearVelocity.sqrMagnitude > target.linearVelocity.sqrMagnitude);
+            if (better)
+            {
+                target = body;
+                left = uses;
+            }
+        }
+
+        return target;
+    }
+
+    /// <summary>The fastest ball rolling on the table, or null.</summary>
     public static Rigidbody FindFastestBallInPlay()
     {
         Rigidbody fastest = null;

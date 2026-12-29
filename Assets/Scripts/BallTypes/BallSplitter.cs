@@ -34,6 +34,11 @@ public static class BallSplitter
                 break;
 
             Rigidbody twin = Object.Instantiate(source, position, source.rotation);
+
+            // The copy carries on with the shatters and splits the original has left.
+            if (source.TryGetComponent(out BallSkillEffects sourceSkills) && twin.TryGetComponent(out BallSkillEffects twinSkills))
+                twinSkills.InheritUses(sourceSkills);
+
             twin.linearVelocity = -velocity;
             twin.angularVelocity = -source.angularVelocity;
             source = twin;

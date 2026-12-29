@@ -711,7 +711,7 @@ public sealed class SkillTreeManager : MonoBehaviour
             new Node
             {
                 id = "detonation", title = "Detonation Ball", kind = SkillNodeKind.ComboBall, effect = SkillEffect.DetonationBall,
-                description = "A combination of the Glass and Burst Ball. Press the Burst key to launch the ball in the direction indicated by the arrow. When the ball makes contact with an obstacle or enemy, it will shatter. The shatter uses and the Burst cooldown are linked to the Glass and Burst Ball upgrades. The ball is not destroyed by its final shatter.",
+                description = "A combination of the Glass and Burst Ball. Press the Burst key to launch the ball in the direction indicated by the arrow. The ball shatters the moment it touches the next thing in its way: an obstacle, an enemy or a wall. The shatter uses and the Burst cooldown are linked to the Glass and Burst Ball upgrades. The ball is not destroyed by its final shatter.",
                 prerequisites = new[] { "glass", "burst" }, requireAllPrerequisites = true, rankCosts = oneRank,
                 rankValues = Array.Empty<float>(),
             },

@@ -5382,6 +5382,7 @@ MonoBehaviour:
   glassShatterRadius: 9
   glassShatterBlast: {fileID: 1594606377}
   glassShatterHighlight: {fileID: 970516643}
+  detonationFuse: 0
   glassPiecesPrefab: {fileID: 3816347338915311795, guid: a3483ef7b802d3b4192432a03646be90, type: 3}
   glassPiecesLaunchSpeed: 20
   bleedTickInterval: 1
@@ -17891,11 +17892,11 @@ MonoBehaviour:
     view: {fileID: 1618287232}
   - id: detonation
     title: Detonation Ball
-    description: A combination of the Glass and Burst Ball. Press the Burst key to
-      launch the ball in the direction indicated by the arrow. When the ball makes
-      contact with an obstacle or enemy, it will shatter. The shatter uses and the
-      Burst cooldown are linked to the Glass and Burst Ball upgrades. The ball is
-      not destroyed by its final shatter.
+    description: 'A combination of the Glass and Burst Ball. Press the Burst key
+      to launch the ball in the direction indicated by the arrow. The ball shatters
+      the moment it touches the next thing in its way: an obstacle, an enemy or a
+      wall. The shatter uses and the Burst cooldown are linked to the Glass and Burst
+      Ball upgrades. The ball is not destroyed by its final shatter.'
     kind: 2
     effect: 4
     prerequisites:
@@ -23305,6 +23306,7 @@ MonoBehaviour:
   xpSource: {fileID: 1748271938090000001}
   fillImage: {fileID: 900000004}
   tokensText: {fileID: 1894648997}
+  hoverScale: 1.08
 --- !u!1 &1113368415
 GameObject:
   m_ObjectHideFlags: 0
@@ -25617,6 +25619,7 @@ MonoBehaviour:
   xpSource: {fileID: 1748271938090000001}
   fillImage: {fileID: 900000004}
   tokensText: {fileID: 1894648997}
+  hoverScale: 1.08
 --- !u!1 &1292548558
 GameObject:
   m_ObjectHideFlags: 0
