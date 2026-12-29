@@ -3,8 +3,8 @@ using UnityEngine;
 /// <summary>
 /// Rings the ball the Glass ball's shatter would break if the ability key were pressed now:
 /// the fastest ball in play. The ring moves to another ball as soon as that one becomes the
-/// fastest, and hides while no ball is in play. It sits in the scene under the GameManager,
-/// switched off; BallTypeManager switches it on once Glass is chosen.
+/// fastest, and hides while no ball is in play or no shatter is left. It sits in the scene
+/// under the GameManager, switched off; BallTypeManager switches it on once Glass is owned.
 /// </summary>
 [RequireComponent(typeof(MeshRenderer))]
 public sealed class GlassShatterHighlight : MonoBehaviour
@@ -36,7 +36,7 @@ public sealed class GlassShatterHighlight : MonoBehaviour
 
     private void LateUpdate()
     {
-        Rigidbody fastest = BallTypeManager.IsSelecting ? null : BallTypeManager.FindFastestBallInPlay();
+        Rigidbody fastest = BallTypeManager.IsSelecting || !BallTypeManager.ShatterReady ? null : BallTypeManager.FindFastestBallInPlay();
         bool show = fastest != null;
         if (ringRenderer.enabled != show)
             ringRenderer.enabled = show;

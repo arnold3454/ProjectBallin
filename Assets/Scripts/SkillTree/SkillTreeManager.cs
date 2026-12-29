@@ -1,26 +1,65 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
+/// <summary>What a skill-tree node does. Stored by number in the scene, so add new entries at the end.</summary>
 public enum SkillEffect
 {
     None,
-    BallBounciness,
-    NudgeStamina,
-    AdditionalTime,
+
+    // Ball types (green). Their rank value is the ability's tuning: cooldown or uses per ball.
+    BurstBall,
+    GlassBall,
+    SplitBall,
+
+    // Combo ball types (blue). Each needs both of its ball types.
+    DetonationBall,
+    SplatBall,
+    ShatterBall,
+
+    // Basic upgrades (grey).
     NudgeStrength,
-    Damage,
+    NudgeStamina,
     ItemEffect,
-    Split,
-    DamageOverTime,
-    Glass,
-    Critical,
+    CritChance,
+    CritDamage,
+
+    // Burst branch power spikes.
+    PotentialRecovery,
+    KineticTransfer,
+    Afterimage,
+
+    // Glass branch power spikes.
+    ShardSlice,
+    BiggerPane,
+    ShatterShrapnel,
+
+    // Split branch power spikes.
+    FurtherDivision,
+    SelfScore,
+    TimeToCombo,
 }
 
-/// <summary>Owns the optional between-round skill tree and its Inspector-authored nodes and UI.</summary>
+/// <summary>The colour groups of the Tier 1 V2 board.</summary>
+public enum SkillNodeKind
+{
+    Start,
+    BallType,
+    ComboBall,
+    BasicUpgrade,
+    MinorPowerSpike,
+    MajorPowerSpike,
+}
+
+/// <summary>
+/// Owns the between-round skill tree (Tier 1 V2): three ball types around the start, the combo
+/// balls between them, and a branch of upgrades behind each ball type. Every node, line and
+/// panel is an object under Canvas/SkillTree, wired here in the Inspector. Tokens come from XP
+/// levels; the tree opens after a won round when there is a token to spend.
+/// </summary>
 public sealed class SkillTreeManager : MonoBehaviour
 {
     [Serializable]
@@ -28,53 +67,63 @@ public sealed class SkillTreeManager : MonoBehaviour
     {
         [SerializeField] public string id;
         [SerializeField] public string title;
-        [SerializeField, TextArea] public string description;
+        [SerializeField, TextArea(2, 6)] public string description;
+        [SerializeField] public SkillNodeKind kind;
         [SerializeField] public SkillEffect effect;
+        [Tooltip("IDs of the nodes this one is connected to. Owning any one of them unlocks it.")]
         [SerializeField] public string[] prerequisites;
+        [Tooltip("Combo balls need every prerequisite, not just one.")]
+        [SerializeField] public bool requireAllPrerequisites;
+        [Tooltip("Token cost of each rank, in order. The number of entries is the number of ranks.")]
         [SerializeField] public int[] rankCosts;
+        [Tooltip("What each rank is worth. Percentages are stored as fractions (0.05 = 5%).")]
         [SerializeField] public float[] rankValues;
+        [Tooltip("How a rank value reads in the details panel, e.g. \"{0:0.#} s cooldown\".")]
+        [SerializeField] public string valueFormat;
+        [Tooltip("Show the rank value times 100, for values stored as fractions.")]
+        [SerializeField] public bool valueIsPercent;
         [SerializeField] public bool startNode;
         [SerializeField] public SkillTreeNodeView view;
 
-        public string Id => id;
-        public string Title => title;
-        public string Description => description;
-        public SkillEffect Effect => effect;
-        public string[] Prerequisites => prerequisites;
-        public int[] RankCosts => rankCosts;
-        public float[] RankValues => rankValues;
-        public bool IsStartNode => startNode;
-        public SkillTreeNodeView View => view;
+        public int MaxRank => rankCosts != null ? rankCosts.Length : 0;
     }
 
     [Header("Tree UI")]
-    [Tooltip("Pre-authored tree panel in the scene. The panel is shown after a successful round.")]
+    [Tooltip("Pre-authored tree panel in the scene. Shown after a successful round, and whenever the player presses the open key.")]
     [SerializeField] private GameObject panelRoot;
-    [Tooltip("Pre-authored button that closes the tree and continues to the win screen.")]
+    [Tooltip("Pre-authored button that closes the tree and goes back to the game or on to the win screen.")]
     [SerializeField] private Button continueButton;
+    [Tooltip("Opens the tree during play, and closes it again. None turns the key off.")]
+    [SerializeField] private Key openKey = Key.I;
     [SerializeField] private TextMeshProUGUI tokenText;
     [SerializeField] private string tokenFormat = "Skill tokens: {0}";
+    [Tooltip("Panel beside the tree that describes the node under the pointer.")]
+    [SerializeField] private SkillTreeDetailPanel detailPanel;
 
     [Header("Nodes")]
     [Tooltip("Create and position each node's UI in the scene, then assign its SkillTreeNodeView here.")]
     [SerializeField] private Node[] nodes = CreateDefaultNodes();
 
-    [Header("Corner Skill Tuning")]
-    [SerializeField, Min(0f)] private float dotTickInterval = 1f;
-    [SerializeField, Min(1)] private int dotTickCount = 9;
-    [SerializeField, Min(0f)] private float dotInitialDamageFraction = 0.25f;
-    [SerializeField, Min(0f)] private float dotTickDamageFraction = 0.1f;
-    [SerializeField, Range(0f, 1f)] private float criticalChance = 0.25f;
-    [SerializeField, Min(1f)] private float criticalMultiplier = 2f;
+    [Header("Critical Hits")]
+    [Tooltip("Score and damage multiplier of a critical hit before any Crit Damage nodes.")]
+    [SerializeField, Min(1f)] private float baseCriticalMultiplier = 2f;
+
+    private static readonly BallType[] NoBalls = Array.Empty<BallType>();
 
     private readonly Dictionary<string, int> nodeIndexById = new Dictionary<string, int>();
+    private readonly List<BallType> ballUnlockOrder = new List<BallType>();
     private int[] ranks;
     private int tokensEarned;
     private int tokensSpent;
     private int lastObservedXpLevel;
     private bool xpLevelObserved;
     private bool subscribed;
+    private int shownNode = -1;
+    private float resumeTimeScale = 1f;
     private UnityEngine.Events.UnityAction continueHandler;
+
+    /// <summary>Raised whenever the number of tokens left to spend may have changed.</summary>
+    public static event Action TokensChanged;
 
     public static SkillTreeManager Instance { get; private set; }
     public bool IsOpen { get; private set; }
@@ -88,48 +137,31 @@ public sealed class SkillTreeManager : MonoBehaviour
     public static bool IsSkillTreeActive =>
         Instance != null && Instance.IsSelectedSystem;
 
-    public static float DamageMultiplier =>
-        IsSkillTreeActive
-            ? (1f + Instance.GetEffectValue(SkillEffect.Damage)) * (Instance.HasEffect(SkillEffect.Glass) ? 1.25f : 1f)
-            : 1f;
+    /// <summary>The current rank's value of every owned node with this effect, added up. 0 when none is owned.</summary>
+    public static float Value(SkillEffect effect) =>
+        IsSkillTreeActive ? Instance.GetEffectValue(effect) : 0f;
 
+    /// <summary>True when a node with this effect has at least one rank.</summary>
+    public static bool Has(SkillEffect effect) =>
+        IsSkillTreeActive && Instance.HasEffect(effect);
+
+    /// <summary>The ball types bought so far, oldest first. The ability keys follow this order.</summary>
+    public static IReadOnlyList<BallType> BallUnlockOrder =>
+        IsSkillTreeActive ? Instance.ballUnlockOrder : NoBalls;
+
+    /// <summary>Score multiplier from Time to Combo stacks.</summary>
     public static float ScoreMultiplier =>
-        IsSkillTreeActive && Instance.HasEffect(SkillEffect.Glass) ? 1.25f : 1f;
+        IsSkillTreeActive ? ComboTracker.ScoreMultiplier : 1f;
 
-    public static float ItemEffectMultiplier =>
-        IsSkillTreeActive ? 1f + Instance.GetEffectValue(SkillEffect.ItemEffect) : 1f;
-
-    public static float BouncinessMultiplier =>
-        IsSkillTreeActive ? 1f + Instance.GetEffectValue(SkillEffect.BallBounciness) : 1f;
-
-    public static int NudgeStaminaBonus =>
-        IsSkillTreeActive ? Mathf.RoundToInt(Instance.GetEffectValue(SkillEffect.NudgeStamina)) : 0;
-
-    public static float NudgeStrengthBonus =>
-        IsSkillTreeActive ? Instance.GetEffectValue(SkillEffect.NudgeStrength) : 0f;
-
-    public static float NudgeCostMultiplier =>
-        IsSkillTreeActive ? 1f + Instance.GetEffectRanks(SkillEffect.NudgeStrength) * 0.1f : 1f;
-
-    public static int NudgeStrengthRanks =>
-        IsSkillTreeActive ? Instance.GetEffectRanks(SkillEffect.NudgeStrength) : 0;
-
-    public static float AdditionalTime =>
-        IsSkillTreeActive ? Instance.GetEffectValue(SkillEffect.AdditionalTime) : 0f;
-
-    public static float CriticalChance =>
-        IsSkillTreeActive && Instance.HasEffect(SkillEffect.Critical) ? Instance.criticalChance : 0f;
+    public static float ItemEffectMultiplier => 1f + Value(SkillEffect.ItemEffect);
+    public static float NudgeStaminaMultiplier => 1f + Value(SkillEffect.NudgeStamina);
+    public static float NudgeStrengthMultiplier => 1f + Value(SkillEffect.NudgeStrength);
+    public static float CriticalChance => Mathf.Clamp01(Value(SkillEffect.CritChance));
 
     public static float CriticalMultiplier =>
-        IsSkillTreeActive && Instance.HasEffect(SkillEffect.Critical) ? Instance.criticalMultiplier : 1f;
-
-    public static bool SplitUnlocked => IsSkillTreeActive && Instance.HasEffect(SkillEffect.Split);
-    public static bool DotUnlocked => IsSkillTreeActive && Instance.HasEffect(SkillEffect.DamageOverTime);
-    public static bool GlassUnlocked => IsSkillTreeActive && Instance.HasEffect(SkillEffect.Glass);
-    public static float DotTickInterval => IsSkillTreeActive ? Instance.dotTickInterval : 1f;
-    public static int DotTickCount => IsSkillTreeActive ? Instance.dotTickCount : 0;
-    public static float DotInitialDamageFraction => IsSkillTreeActive ? Instance.dotInitialDamageFraction : 0f;
-    public static float DotTickDamageFraction => IsSkillTreeActive ? Instance.dotTickDamageFraction : 0f;
+        IsSkillTreeActive
+            ? Instance.baseCriticalMultiplier * (1f + Value(SkillEffect.CritDamage))
+            : 1f;
 
     private void Awake()
     {
@@ -143,7 +175,7 @@ public sealed class SkillTreeManager : MonoBehaviour
         if (nodes == null)
             nodes = Array.Empty<Node>();
 
-        ranks = new int[nodes != null ? nodes.Length : 0];
+        ranks = new int[nodes.Length];
         BuildNodeIndex();
 
         for (int i = 0; i < nodes.Length; i++)
@@ -151,13 +183,13 @@ public sealed class SkillTreeManager : MonoBehaviour
             if (nodes[i] == null)
                 continue;
 
-            if (nodes[i].IsStartNode)
+            if (nodes[i].startNode)
                 ranks[i] = 1;
 
-            if (nodes[i].View != null)
+            if (nodes[i].view != null)
             {
                 int nodeIndex = i;
-                nodes[i].View.Bind(() => Purchase(nodeIndex));
+                nodes[i].view.Bind(() => Purchase(nodeIndex), () => ShowDetails(nodeIndex));
             }
         }
 
@@ -165,6 +197,9 @@ public sealed class SkillTreeManager : MonoBehaviour
             panelRoot.SetActive(false);
         else
             Debug.LogWarning("SkillTreeManager has no tree panel assigned.", this);
+
+        if (detailPanel == null)
+            Debug.LogWarning("SkillTreeManager has no details panel assigned, so nodes can't show what they do.", this);
 
         if (continueButton != null)
         {
@@ -202,10 +237,33 @@ public sealed class SkillTreeManager : MonoBehaviour
             Instance = null;
     }
 
+    private void Update()
+    {
+        if (!IsSelectedSystem || openKey == Key.None || Keyboard.current == null)
+            return;
+
+        if (!Keyboard.current[openKey].wasPressedThisFrame)
+            return;
+
+        if (IsOpen)
+            Close();
+        else
+            TryOpen();
+    }
+
     /// <summary>Opens the tree when the player has earned tokens; returns false if there is nothing to show.</summary>
     public bool TryOpenForRound()
     {
-        if (!IsSelectedSystem || AvailableTokens <= 0 || IsOpen)
+        return AvailableTokens > 0 && TryOpen();
+    }
+
+    /// <summary>
+    /// Opens the tree and pauses the game, with or without tokens to spend. Returns false while
+    /// another screen has the game paused (pause menu, shop, win screen, game over).
+    /// </summary>
+    public bool TryOpen()
+    {
+        if (!IsSelectedSystem || IsOpen || Time.timeScale <= 0f)
             return false;
 
         if (panelRoot == null)
@@ -220,14 +278,16 @@ public sealed class SkillTreeManager : MonoBehaviour
             return false;
         }
 
+        shownNode = -1;
         RefreshViews();
         IsOpen = true;
         panelRoot.SetActive(true);
+        resumeTimeScale = Time.timeScale;
         Time.timeScale = 0f;
         return true;
     }
 
-    /// <summary>Closes the tree and returns control to the round-win flow.</summary>
+    /// <summary>Closes the tree and returns control to the game or the round-win flow.</summary>
     public void Close()
     {
         if (!IsOpen)
@@ -238,7 +298,35 @@ public sealed class SkillTreeManager : MonoBehaviour
             panelRoot.SetActive(false);
 
         if (GameTimer.Instance == null || !GameTimer.Instance.IsGameOver)
-            Time.timeScale = 1f;
+            Time.timeScale = resumeTimeScale;
+    }
+
+    /// <summary>Gives skill tokens outside the XP bar, e.g. as a reward. Also on the component's context menu for testing.</summary>
+    public void AddTokens(int amount)
+    {
+        if (amount <= 0)
+            return;
+
+        tokensEarned += amount;
+        RefreshViews();
+    }
+
+    [ContextMenu("Add 5 Skill Tokens")]
+    private void AddFiveTokens()
+    {
+        AddTokens(5);
+    }
+
+    /// <summary>Buys the next rank of a node by ID, as a click on it would. Returns false if it can't be bought.</summary>
+    public bool TryPurchase(string nodeId)
+    {
+        return nodeIndexById.TryGetValue(nodeId, out int index) && Purchase(index);
+    }
+
+    /// <summary>Ranks bought of the node with this ID. 0 for an unknown ID.</summary>
+    public int GetRank(string nodeId)
+    {
+        return nodeIndexById.TryGetValue(nodeId, out int index) ? ranks[index] : 0;
     }
 
     public bool HasEffect(SkillEffect effect)
@@ -248,7 +336,7 @@ public sealed class SkillTreeManager : MonoBehaviour
 
         for (int i = 0; i < nodes.Length; i++)
         {
-            if (nodes[i] != null && nodes[i].Effect == effect && ranks[i] > 0)
+            if (nodes[i] != null && nodes[i].effect == effect && ranks[i] > 0)
                 return true;
         }
 
@@ -260,46 +348,6 @@ public sealed class SkillTreeManager : MonoBehaviour
         multiplier = CriticalMultiplier;
         float chance = CriticalChance;
         return chance > 0f && UnityEngine.Random.value < chance;
-    }
-
-    public void ApplyDamageOverTime(Enemy enemy)
-    {
-        if (enemy != null && DotUnlocked)
-            StartCoroutine(ApplyDamageOverTimeToEnemy(enemy));
-    }
-
-    public void ApplyDamageOverTime(Boss boss)
-    {
-        if (boss != null && DotUnlocked)
-            StartCoroutine(ApplyDamageOverTimeToBoss(boss));
-    }
-
-    private IEnumerator ApplyDamageOverTimeToEnemy(Enemy enemy)
-    {
-        enemy.ApplySkillDamage(dotInitialDamageFraction);
-
-        for (int i = 0; i < dotTickCount; i++)
-        {
-            yield return new WaitForSeconds(dotTickInterval);
-            if (enemy == null || enemy.Health <= 0)
-                yield break;
-
-            enemy.ApplySkillDamage(dotTickDamageFraction);
-        }
-    }
-
-    private IEnumerator ApplyDamageOverTimeToBoss(Boss boss)
-    {
-        boss.ApplySkillDamage(dotInitialDamageFraction);
-
-        for (int i = 0; i < dotTickCount; i++)
-        {
-            yield return new WaitForSeconds(dotTickInterval);
-            if (boss == null || boss.IsDead)
-                yield break;
-
-            boss.ApplySkillDamage(dotTickDamageFraction);
-        }
     }
 
     private void TrySubscribeToXpLevels()
@@ -314,7 +362,7 @@ public sealed class SkillTreeManager : MonoBehaviour
         int currentLevel = manager.UpgradeLevel;
         if (!xpLevelObserved)
         {
-            tokensEarned = currentLevel;
+            tokensEarned += currentLevel;
             xpLevelObserved = true;
         }
         else if (currentLevel > lastObservedXpLevel)
@@ -349,13 +397,11 @@ public sealed class SkillTreeManager : MonoBehaviour
     private void BuildNodeIndex()
     {
         nodeIndexById.Clear();
-        if (nodes == null)
-            return;
 
         for (int i = 0; i < nodes.Length; i++)
         {
             Node node = nodes[i];
-            if (node == null || string.IsNullOrWhiteSpace(node.Id))
+            if (node == null || string.IsNullOrWhiteSpace(node.id))
             {
                 Debug.LogError($"Skill tree node at index {i} has no ID.", this);
                 continue;
@@ -365,31 +411,30 @@ public sealed class SkillTreeManager : MonoBehaviour
             node.rankCosts ??= Array.Empty<int>();
             node.rankValues ??= Array.Empty<float>();
 
-            if (nodeIndexById.ContainsKey(node.Id))
-                Debug.LogError($"Skill tree contains duplicate node ID '{node.Id}'.", this);
+            if (nodeIndexById.ContainsKey(node.id))
+                Debug.LogError($"Skill tree contains duplicate node ID '{node.id}'.", this);
             else
-                nodeIndexById.Add(node.Id, i);
+                nodeIndexById.Add(node.id, i);
 
-            if (!node.IsStartNode && (node.RankCosts == null || node.RankCosts.Length == 0))
-                Debug.LogError($"Skill tree node '{node.Id}' needs at least one rank cost.", this);
-            else if (!node.IsStartNode && node.RankValues != null &&
-                     node.RankValues.Length > 0 && node.RankValues.Length != node.RankCosts.Length)
-                Debug.LogWarning($"Skill tree node '{node.Id}' has different rank-cost and rank-value counts.", this);
+            if (!node.startNode && node.rankCosts.Length == 0)
+                Debug.LogError($"Skill tree node '{node.id}' needs at least one rank cost.", this);
+            else if (!node.startNode && node.rankValues.Length > 0 && node.rankValues.Length != node.rankCosts.Length)
+                Debug.LogWarning($"Skill tree node '{node.id}' has different rank-cost and rank-value counts.", this);
 
-            if (node.View == null && !node.IsStartNode)
-                Debug.LogWarning($"Skill tree node '{node.Id}' has no view assigned.", this);
+            if (node.view == null)
+                Debug.LogWarning($"Skill tree node '{node.id}' has no view assigned.", this);
         }
 
         for (int i = 0; i < nodes.Length; i++)
         {
             Node node = nodes[i];
-            if (node == null || node.IsStartNode || node.Prerequisites == null || node.Prerequisites.Length == 0)
+            if (node == null || node.startNode || node.prerequisites == null)
                 continue;
 
-            foreach (string prerequisite in node.Prerequisites)
+            foreach (string prerequisite in node.prerequisites)
             {
                 if (!nodeIndexById.ContainsKey(prerequisite))
-                    Debug.LogError($"Skill tree node '{node.Id}' references missing prerequisite '{prerequisite}'.", this);
+                    Debug.LogError($"Skill tree node '{node.id}' references missing prerequisite '{prerequisite}'.", this);
             }
         }
     }
@@ -400,10 +445,15 @@ public sealed class SkillTreeManager : MonoBehaviour
             return false;
 
         Node node = nodes[index];
-        int cost = node.RankCosts[ranks[index]];
-        tokensSpent += cost;
+        tokensSpent += Mathf.Max(0, node.rankCosts[ranks[index]]);
         ranks[index]++;
+
+        // The first rank of a ball type gives it the next free ability key.
+        if (ranks[index] == 1 && TryGetBallType(node.effect, out BallType ballType) && !ballUnlockOrder.Contains(ballType))
+            ballUnlockOrder.Add(ballType);
+
         RecountRanks();
+        shownNode = index;
         RefreshViews();
 
         if (NudgeController.Instance != null)
@@ -414,28 +464,54 @@ public sealed class SkillTreeManager : MonoBehaviour
         return true;
     }
 
+    private static bool TryGetBallType(SkillEffect effect, out BallType ballType)
+    {
+        switch (effect)
+        {
+            case SkillEffect.BurstBall:
+                ballType = BallType.Booster;
+                return true;
+            case SkillEffect.GlassBall:
+                ballType = BallType.Glass;
+                return true;
+            case SkillEffect.SplitBall:
+                ballType = BallType.Split;
+                return true;
+            default:
+                ballType = BallType.Default;
+                return false;
+        }
+    }
+
     private bool CanPurchase(int index)
     {
         Node node = nodes[index];
-        if (node == null || node.IsStartNode || node.RankCosts == null || ranks[index] >= node.RankCosts.Length)
+        if (node == null || node.startNode || ranks[index] >= node.MaxRank)
             return false;
 
-        int nextCost = Mathf.Max(0, node.RankCosts[ranks[index]]);
-        return AvailableTokens >= nextCost && HasUnlockedPrerequisite(node);
+        int nextCost = Mathf.Max(0, node.rankCosts[ranks[index]]);
+        return AvailableTokens >= nextCost && IsUnlocked(node);
     }
 
-    private bool HasUnlockedPrerequisite(Node node)
+    /// <summary>A node unlocks once a node it is connected to is owned. Combo balls need both of theirs.</summary>
+    private bool IsUnlocked(Node node)
     {
-        if (node.Prerequisites == null || node.Prerequisites.Length == 0)
+        if (node.startNode)
+            return true;
+
+        if (node.prerequisites == null || node.prerequisites.Length == 0)
             return false;
 
-        foreach (string prerequisite in node.Prerequisites)
+        foreach (string prerequisite in node.prerequisites)
         {
-            if (nodeIndexById.TryGetValue(prerequisite, out int index) && ranks[index] > 0)
+            bool owned = nodeIndexById.TryGetValue(prerequisite, out int index) && ranks[index] > 0;
+            if (owned && !node.requireAllPrerequisites)
                 return true;
+            if (!owned && node.requireAllPrerequisites)
+                return false;
         }
 
-        return false;
+        return node.requireAllPrerequisites;
     }
 
     private float GetEffectValue(SkillEffect effect)
@@ -444,26 +520,10 @@ public sealed class SkillTreeManager : MonoBehaviour
         for (int i = 0; i < nodes.Length; i++)
         {
             Node node = nodes[i];
-            if (node == null)
+            if (node == null || node.effect != effect || ranks[i] <= 0 || node.rankValues == null || node.rankValues.Length == 0)
                 continue;
 
-            if (node.Effect != effect || ranks[i] <= 0 || node.RankValues == null || node.RankValues.Length == 0)
-                continue;
-
-            int valueIndex = Mathf.Min(ranks[i] - 1, node.RankValues.Length - 1);
-            total += node.RankValues[valueIndex];
-        }
-
-        return total;
-    }
-
-    private int GetEffectRanks(SkillEffect effect)
-    {
-        int total = 0;
-        for (int i = 0; i < nodes.Length; i++)
-        {
-            if (nodes[i] != null && nodes[i].Effect == effect)
-                total += ranks[i];
+            total += node.rankValues[Mathf.Min(ranks[i] - 1, node.rankValues.Length - 1)];
         }
 
         return total;
@@ -477,7 +537,7 @@ public sealed class SkillTreeManager : MonoBehaviour
 
         for (int i = 0; i < ranks.Length; i++)
         {
-            if (nodes[i] != null && !nodes[i].IsStartNode)
+            if (nodes[i] != null && !nodes[i].startNode)
                 TotalRanks += ranks[i];
         }
     }
@@ -487,212 +547,280 @@ public sealed class SkillTreeManager : MonoBehaviour
         if (tokenText != null)
             tokenText.text = string.Format(tokenFormat, AvailableTokens);
 
+        TokensChanged?.Invoke();
+
         if (nodes == null || ranks == null)
             return;
 
         for (int i = 0; i < nodes.Length; i++)
         {
             Node node = nodes[i];
-            if (node == null || node.View == null)
+            if (node == null || node.view == null)
                 continue;
 
-            bool unlocked = HasUnlockedPrerequisite(node);
-            bool purchased = ranks[i] > 0;
-            int maxRanks = node.RankCosts != null ? node.RankCosts.Length : 0;
-            bool maxed = ranks[i] >= maxRanks;
-            bool canPurchase = CanPurchase(i);
-            string rank = node.IsStartNode ? "START" : $"Rank {ranks[i]}/{maxRanks}";
-            string state;
-
-            if (node.IsStartNode)
-                state = "Unlocked";
-            else if (maxed)
-                state = "Maxed";
-            else if (!unlocked)
-                state = "Locked";
-            else
-                state = $"Cost: {Mathf.Max(0, node.RankCosts[ranks[i]])} token(s)";
-
-            string description = BuildNodeDescription(node, ranks[i]);
-            node.View.SetState(
-                node.Title,
-                description,
-                rank,
-                state,
-                canPurchase,
-                unlocked,
-                purchased);
+            // Single-rank nodes show they are owned with their frame alone.
+            string rank = node.MaxRank > 1 ? $"{ranks[i]}/{node.MaxRank}" : string.Empty;
+            node.view.SetState(node.title, rank, CanPurchase(i), IsUnlocked(node), ranks[i] > 0);
         }
+
+        ShowDetails(shownNode);
     }
 
-    private static string BuildNodeDescription(Node node, int rank)
+    private void ShowDetails(int index)
     {
-        if (node.RankValues == null || node.RankValues.Length == 0)
-            return node.Description;
+        if (detailPanel == null)
+            return;
 
-        string current = rank > 0
-            ? FormatRankValue(node.Effect, node.RankValues[Mathf.Min(rank - 1, node.RankValues.Length - 1)])
-            : "None";
-        string next = rank < node.RankValues.Length
-            ? FormatRankValue(node.Effect, node.RankValues[rank])
-            : "Max";
-
-        return $"{node.Description}\nCurrent: {current}  |  Next: {next}";
-    }
-
-    private static string FormatRankValue(SkillEffect effect, float value)
-    {
-        switch (effect)
+        if (index < 0 || index >= nodes.Length || nodes[index] == null)
         {
-            case SkillEffect.BallBounciness:
-            case SkillEffect.NudgeStrength:
-            case SkillEffect.Damage:
-            case SkillEffect.ItemEffect:
-                return $"+{value:P0}";
-            case SkillEffect.AdditionalTime:
-                return $"+{value:0} seconds";
-            case SkillEffect.NudgeStamina:
-                return $"+{value:0} nudges";
-            default:
-                return value.ToString("0.##");
+            shownNode = -1;
+            detailPanel.Clear();
+            return;
+        }
+
+        shownNode = index;
+        Node node = nodes[index];
+        int rank = ranks[index];
+
+        string rankLine = node.MaxRank > 1 ? $"Rank {rank}/{node.MaxRank}" : string.Empty;
+        detailPanel.Show(node.title, KindLabel(node.kind), node.description, rankLine, BuildValueLine(node, rank), BuildStatusLine(node, index));
+    }
+
+    private static string KindLabel(SkillNodeKind kind)
+    {
+        switch (kind)
+        {
+            case SkillNodeKind.BallType: return "Ball Type";
+            case SkillNodeKind.ComboBall: return "Combo Ball Type";
+            case SkillNodeKind.BasicUpgrade: return "Basic Upgrade";
+            case SkillNodeKind.MinorPowerSpike: return "Minor Power Spike";
+            case SkillNodeKind.MajorPowerSpike: return "Major Power Spike";
+            default: return string.Empty;
         }
     }
 
+    private static string BuildValueLine(Node node, int rank)
+    {
+        if (node.rankValues == null || node.rankValues.Length == 0 || string.IsNullOrEmpty(node.valueFormat))
+            return string.Empty;
+
+        // Single-rank nodes say what they give in their title already.
+        if (node.rankValues.Length == 1)
+            return string.Empty;
+
+        string current = rank > 0 ? FormatValue(node, node.rankValues[Mathf.Min(rank - 1, node.rankValues.Length - 1)]) : "-";
+        string next = rank < node.rankValues.Length ? FormatValue(node, node.rankValues[rank]) : "Max";
+        return $"Now: {current}\nNext: {next}";
+    }
+
+    private static string FormatValue(Node node, float value)
+    {
+        return string.Format(node.valueFormat, node.valueIsPercent ? value * 100f : value);
+    }
+
+    private string BuildStatusLine(Node node, int index)
+    {
+        if (node.startNode)
+            return "Starting point";
+
+        if (ranks[index] >= node.MaxRank)
+            return TryGetAbilityKeyLine(node, out string maxedKey) ? $"Maxed\n{maxedKey}" : "Maxed";
+
+        if (!IsUnlocked(node))
+        {
+            return node.requireAllPrerequisites
+                ? $"Locked: needs {PrerequisiteTitles(node, " and ")}"
+                : "Locked: buy a connected node first";
+        }
+
+        int cost = Mathf.Max(0, node.rankCosts[ranks[index]]);
+        string status = cost == 1 ? "Cost: 1 token" : $"Cost: {cost} tokens";
+        if (AvailableTokens < cost)
+            status += " (not enough tokens)";
+
+        return TryGetAbilityKeyLine(node, out string key) ? $"{status}\n{key}" : status;
+    }
+
+    /// <summary>Ball types say which number key their ability is on, or would take if bought now.</summary>
+    private bool TryGetAbilityKeyLine(Node node, out string line)
+    {
+        line = string.Empty;
+        if (!TryGetBallType(node.effect, out BallType ballType))
+            return false;
+
+        int slot = ballUnlockOrder.IndexOf(ballType);
+        line = slot >= 0
+            ? $"Ability key: {slot + 1}"
+            : $"Ability key when bought now: {ballUnlockOrder.Count + 1}";
+        return true;
+    }
+
+    private string PrerequisiteTitles(Node node, string separator)
+    {
+        List<string> titles = new List<string>();
+        foreach (string prerequisite in node.prerequisites)
+        {
+            if (nodeIndexById.TryGetValue(prerequisite, out int index) && nodes[index] != null)
+                titles.Add(nodes[index].title);
+        }
+
+        return string.Join(separator, titles);
+    }
+
+    // The Tier 1 V2 board. The scene's copy on the GameManager is what the game reads; this is
+    // what a freshly added component starts with.
     private static Node[] CreateDefaultNodes()
     {
+        int[] oneRank = { 1 };
+        int[] threeRanks = { 1, 1, 1 };
+        int[] fiveRanks = { 1, 1, 1, 1, 1 };
+
         return new[]
         {
             new Node
             {
-                id = "start",
-                title = "Start",
-                description = "Starting point",
-                effect = SkillEffect.None,
-                startNode = true,
-                rankCosts = Array.Empty<int>(),
-                rankValues = Array.Empty<float>(),
-                prerequisites = Array.Empty<string>(),
+                id = "start", title = "Start", description = "Every run starts here with the plain ball. Buy a ball type to give it an ability.",
+                kind = SkillNodeKind.Start, startNode = true,
+                prerequisites = Array.Empty<string>(), rankCosts = Array.Empty<int>(), rankValues = Array.Empty<float>(),
+            },
+
+            // Ball types.
+            new Node
+            {
+                id = "burst", title = "Burst Ball", kind = SkillNodeKind.BallType, effect = SkillEffect.BurstBall,
+                description = "A ball used to achieve high speed. Press its ability key to launch the ball in the direction indicated by the arrow. Upgrades shorten the cooldown.",
+                prerequisites = new[] { "start" }, rankCosts = fiveRanks,
+                rankValues = new[] { 7f, 6f, 5f, 4f, 3f }, valueFormat = "{0:0.#} second cooldown",
             },
             new Node
             {
-                id = "bounciness",
-                title = "Ball Bounciness",
-                description = "Increases the ball's bounciness.",
-                effect = SkillEffect.BallBounciness,
-                prerequisites = new[] { "start", "nudge-strength-left", "nudge-stamina-top" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 0.05f, 0.10f, 0.15f, 0.25f, 0.40f },
+                id = "glass", title = "Glass Ball", kind = SkillNodeKind.BallType, effect = SkillEffect.GlassBall,
+                description = "A ball used to cause massive shatters. Press its ability key to shatter the ball, causing damage to all nearby obstacles and enemies. Shattering the ball for the final time will destroy the ball.",
+                prerequisites = new[] { "start" }, rankCosts = fiveRanks,
+                rankValues = new[] { 1f, 2f, 3f, 4f, 5f }, valueFormat = "{0:0} shatter(s) per ball",
             },
             new Node
             {
-                id = "nudge-stamina-top",
-                title = "Increased Nudge Stamina",
-                description = "Adds nudges before the table tilts.",
-                effect = SkillEffect.NudgeStamina,
-                prerequisites = new[] { "start", "bounciness", "additional-time" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 1f, 2f, 3f, 4f, 5f },
+                id = "split", title = "Split Ball", kind = SkillNodeKind.BallType, effect = SkillEffect.SplitBall,
+                description = "A ball capable of multiplying. Press its ability key to split one of the balls on the board in two. Each ball has the same attributes as the original.",
+                prerequisites = new[] { "start" }, rankCosts = fiveRanks,
+                rankValues = new[] { 1f, 2f, 3f, 4f, 5f }, valueFormat = "{0:0} split(s) per ball",
             },
+
+            // Combo ball types.
             new Node
             {
-                id = "additional-time",
-                title = "Additional Time",
-                description = "Adds time to the game clock.",
-                effect = SkillEffect.AdditionalTime,
-                prerequisites = new[] { "start", "nudge-stamina-top", "nudge-strength-right" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 5f, 10f, 15f, 25f, 40f },
-            },
-            new Node
-            {
-                id = "nudge-strength-left",
-                title = "Increased Nudge Strength",
-                description = "Increases nudge force.",
-                effect = SkillEffect.NudgeStrength,
-                prerequisites = new[] { "start", "bounciness", "damage" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 0.2f, 0.4f, 0.6f, 0.8f, 1f },
-            },
-            new Node
-            {
-                id = "nudge-strength-right",
-                title = "Increased Nudge Strength",
-                description = "Increases nudge force.",
-                effect = SkillEffect.NudgeStrength,
-                prerequisites = new[] { "start", "additional-time", "item-effect" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 0.2f, 0.4f, 0.6f, 0.8f, 1f },
-            },
-            new Node
-            {
-                id = "damage",
-                title = "Increased Damage",
-                description = "Increases damage dealt.",
-                effect = SkillEffect.Damage,
-                prerequisites = new[] { "start", "nudge-strength-left", "nudge-stamina-bottom" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 0.025f, 0.05f, 0.10f, 0.15f, 0.25f },
-            },
-            new Node
-            {
-                id = "item-effect",
-                title = "Increased Item Effect",
-                description = "Increases the effectiveness of items.",
-                effect = SkillEffect.ItemEffect,
-                prerequisites = new[] { "start", "nudge-strength-right", "nudge-stamina-bottom" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 0.05f, 0.10f, 0.15f, 0.25f, 0.50f },
-            },
-            new Node
-            {
-                id = "nudge-stamina-bottom",
-                title = "Increased Nudge Stamina",
-                description = "Adds nudges before the table tilts.",
-                effect = SkillEffect.NudgeStamina,
-                prerequisites = new[] { "start", "damage", "item-effect" },
-                rankCosts = new[] { 1, 1, 1, 1, 1 },
-                rankValues = new[] { 1f, 2f, 3f, 4f, 5f },
-            },
-            new Node
-            {
-                id = "split",
-                title = "Split Ball",
-                description = "All balls can split into two: press R (E with the Split Ball, with no limit per ball). The Split Ball cooldown is adjustable on BallTypeManager.",
-                effect = SkillEffect.Split,
-                prerequisites = new[] { "bounciness" },
-                rankCosts = new[] { 2 },
+                id = "detonation", title = "Detonation Ball", kind = SkillNodeKind.ComboBall, effect = SkillEffect.DetonationBall,
+                description = "A combination of the Glass and Burst Ball. Press the Burst key to launch the ball in the direction indicated by the arrow. When the ball makes contact with an obstacle or enemy, it will shatter. The shatter uses and the Burst cooldown are linked to the Glass and Burst Ball upgrades. The ball is not destroyed by its final shatter.",
+                prerequisites = new[] { "glass", "burst" }, requireAllPrerequisites = true, rankCosts = oneRank,
                 rankValues = Array.Empty<float>(),
             },
             new Node
             {
-                id = "dot",
-                title = "DOT Ball",
-                description = "Hits deal 25% extra damage and apply 10% damage each second for 9 ticks to enemies and the boss.",
-                effect = SkillEffect.DamageOverTime,
-                prerequisites = new[] { "additional-time" },
-                rankCosts = new[] { 2 },
+                id = "splat", title = "Splat Ball", kind = SkillNodeKind.ComboBall, effect = SkillEffect.SplatBall,
+                description = "A combination of the Burst and Split Ball. Press the Burst key to launch the ball in the direction indicated by the arrow. When the ball makes contact with an obstacle or enemy, it will split. The split uses and the Burst cooldown are linked to the Burst and Split Ball upgrades.",
+                prerequisites = new[] { "burst", "split" }, requireAllPrerequisites = true, rankCosts = oneRank,
                 rankValues = Array.Empty<float>(),
             },
             new Node
             {
-                id = "glass",
-                title = "Glass Ball",
-                description = "All balls gain 25% damage and score. Press Q to shatter the fastest ball in play into eight pieces; cooldown adjustable on BallTypeManager.",
-                effect = SkillEffect.Glass,
-                prerequisites = new[] { "damage" },
-                rankCosts = new[] { 2 },
+                id = "shatter-ball", title = "Shatter Ball", kind = SkillNodeKind.ComboBall, effect = SkillEffect.ShatterBall,
+                description = "A combination of the Split and Glass Ball. Press the Glass key to shatter the ball, dealing damage to all nearby enemies and obstacles. Upon shattering, the ball will split. The split and shatter uses are linked to the Glass and Split Ball upgrades. Balls are not destroyed by the final shatter, but will not shatter after it.",
+                prerequisites = new[] { "split", "glass" }, requireAllPrerequisites = true, rankCosts = oneRank,
                 rankValues = Array.Empty<float>(),
             },
+
+            // Burst branch.
+            Basic("burst-nudge-strength", "+5% Nudge Strength", "Increase Nudge strength by 5%.", SkillEffect.NudgeStrength, 0.05f, "burst", "potential-recovery"),
             new Node
             {
-                id = "critical",
-                title = "Critical Ball",
-                description = "All balls have a 25% critical chance for 2x damage and score.",
-                effect = SkillEffect.Critical,
-                prerequisites = new[] { "item-effect" },
-                rankCosts = new[] { 2 },
-                rankValues = Array.Empty<float>(),
+                id = "potential-recovery", title = "Potential Recovery", kind = SkillNodeKind.MinorPowerSpike, effect = SkillEffect.PotentialRecovery,
+                description = "Using the Burst ability will recover some nudge stamina.",
+                prerequisites = new[] { "burst-nudge-strength", "recovery-nudge-stamina" }, rankCosts = fiveRanks,
+                rankValues = new[] { 0.10f, 0.15f, 0.20f, 0.30f, 0.50f }, valueFormat = "{0:0}% stamina recovered", valueIsPercent = true,
             },
+            Basic("recovery-nudge-stamina", "+5% Nudge Stamina", "Increase Nudge stamina by 5%.", SkillEffect.NudgeStamina, 0.05f, "potential-recovery", "afterimage"),
+            Basic("burst-nudge-stamina", "+5% Nudge Stamina", "Increase Nudge stamina by 5%.", SkillEffect.NudgeStamina, 0.05f, "burst", "kinetic-transfer"),
+            new Node
+            {
+                id = "kinetic-transfer", title = "Kinetic Transfer", kind = SkillNodeKind.MinorPowerSpike, effect = SkillEffect.KineticTransfer,
+                description = "Using Nudge will reduce the cooldown of the Burst ability.",
+                prerequisites = new[] { "burst-nudge-stamina", "transfer-nudge-strength" }, rankCosts = fiveRanks,
+                rankValues = new[] { 0.10f, 0.20f, 0.30f, 0.40f, 0.50f }, valueFormat = "{0:0}% off the Burst cooldown", valueIsPercent = true,
+            },
+            Basic("transfer-nudge-strength", "+5% Nudge Strength", "Increase Nudge strength by 5%.", SkillEffect.NudgeStrength, 0.05f, "kinetic-transfer", "afterimage"),
+            new Node
+            {
+                id = "afterimage", title = "Afterimage", kind = SkillNodeKind.MajorPowerSpike, effect = SkillEffect.Afterimage,
+                description = "The ball gains an afterimage. This afterimage will follow the ball and will strike whatever the ball strikes again to deal additional damage and score.",
+                prerequisites = new[] { "recovery-nudge-stamina", "transfer-nudge-strength" }, rankCosts = fiveRanks,
+                rankValues = new[] { 0.10f, 0.15f, 0.20f, 0.35f, 0.50f }, valueFormat = "{0:0}% of the hit, again", valueIsPercent = true,
+            },
+
+            // Glass branch.
+            Basic("glass-crit-rate", "+5% Crit Rate", "Increase critical hit rate by 5%.", SkillEffect.CritChance, 0.05f, "glass", "shard-slice"),
+            new Node
+            {
+                id = "shard-slice", title = "Shard Slice", kind = SkillNodeKind.MinorPowerSpike, effect = SkillEffect.ShardSlice,
+                description = "Upon shattering the ball, all obstacles and enemies hit will have a bleed effect applied to them. During its duration, a continuous stream of score will be earned. This effect can not crit. Each tic is 5% of the ball's hit on that obstacle or enemy.",
+                prerequisites = new[] { "glass-crit-rate", "slice-crit-damage" }, rankCosts = fiveRanks,
+                rankValues = new[] { 5f, 6f, 7f, 9f, 12f }, valueFormat = "{0:0} tics of damage",
+            },
+            Basic("slice-crit-damage", "+5% Crit Damage", "Increase Crit damage by 5%.", SkillEffect.CritDamage, 0.05f, "shard-slice", "shatter-shrapnel"),
+            Basic("glass-crit-damage", "+5% Crit Damage", "Increase Crit damage by 5%.", SkillEffect.CritDamage, 0.05f, "glass", "bigger-pane"),
+            new Node
+            {
+                id = "bigger-pane", title = "Bigger Pane", kind = SkillNodeKind.MinorPowerSpike, effect = SkillEffect.BiggerPane,
+                description = "Upon shattering the ball, it will shatter into a bigger radius.",
+                prerequisites = new[] { "glass-crit-damage", "pane-crit-rate" }, rankCosts = fiveRanks,
+                rankValues = new[] { 0.10f, 0.15f, 0.20f, 0.30f, 0.45f }, valueFormat = "{0:0}% larger", valueIsPercent = true,
+            },
+            Basic("pane-crit-rate", "+5% Crit Rate", "Increase critical hit rate by 5%.", SkillEffect.CritChance, 0.05f, "bigger-pane", "shatter-shrapnel"),
+            new Node
+            {
+                id = "shatter-shrapnel", title = "Shatter Shrapnel", kind = SkillNodeKind.MajorPowerSpike, effect = SkillEffect.ShatterShrapnel,
+                description = "Upon shattering the ball, shards of glass will launch out, flying off until they impact something. Upon hitting an obstacle or enemy, 25% of the score for hitting that obstacle or enemy will be earned.",
+                prerequisites = new[] { "slice-crit-damage", "pane-crit-rate" }, rankCosts = fiveRanks,
+                rankValues = new[] { 3f, 4f, 5f, 7f, 9f }, valueFormat = "{0:0} shards",
+            },
+
+            // Split branch.
+            Basic("split-item-effect", "+10% Item Effect", "Increase the effectiveness of items by 10%.", SkillEffect.ItemEffect, 0.10f, "split", "further-division"),
+            new Node
+            {
+                id = "further-division", title = "Further Division", kind = SkillNodeKind.MinorPowerSpike, effect = SkillEffect.FurtherDivision,
+                description = "The split ball can now split into more than 1 additional ball.",
+                prerequisites = new[] { "split-item-effect", "division-nudge-stamina" }, rankCosts = threeRanks,
+                rankValues = new[] { 2f, 3f, 4f }, valueFormat = "{0:0} additional balls",
+            },
+            Basic("division-nudge-stamina", "+10% Nudge Stamina", "Increase nudge stamina by 10%.", SkillEffect.NudgeStamina, 0.10f, "further-division", "time-to-combo"),
+            Basic("split-nudge-stamina", "+10% Nudge Stamina", "Increase nudge stamina by 10%.", SkillEffect.NudgeStamina, 0.10f, "split", "self-score"),
+            new Node
+            {
+                id = "self-score", title = "Self Score", kind = SkillNodeKind.MinorPowerSpike, effect = SkillEffect.SelfScore,
+                description = "The balls can now score when they collide with each other.",
+                prerequisites = new[] { "split-nudge-stamina", "score-item-effect" }, rankCosts = fiveRanks,
+                // The board's 100/125/150/200/300 counts a bumper hit as 100 points; a bumper hit scores 1 in the game.
+                rankValues = new[] { 1f, 1.25f, 1.5f, 2f, 3f }, valueFormat = "{0:0.##} score per collision",
+            },
+            Basic("score-item-effect", "+10% Item Effect", "Increase the effectiveness of items by 10%.", SkillEffect.ItemEffect, 0.10f, "self-score", "time-to-combo"),
+            new Node
+            {
+                id = "time-to-combo", title = "Time to Combo!", kind = SkillNodeKind.MajorPowerSpike, effect = SkillEffect.TimeToCombo,
+                description = "Upon hitting 3 obstacles or enemies within 5 seconds, a combo will be applied. Achieving this buff will increase score earned. This buff can stack up to five times. Each one lasts 5 seconds, and will decay individually.",
+                prerequisites = new[] { "division-nudge-stamina", "score-item-effect" }, rankCosts = fiveRanks,
+                rankValues = new[] { 0.05f, 0.06f, 0.07f, 0.08f, 0.10f }, valueFormat = "{0:0}% score per stack", valueIsPercent = true,
+            },
+        };
+    }
+
+    private static Node Basic(string id, string title, string description, SkillEffect effect, float value, params string[] connectedTo)
+    {
+        return new Node
+        {
+            id = id, title = title, description = description, kind = SkillNodeKind.BasicUpgrade, effect = effect,
+            prerequisites = connectedTo, rankCosts = new[] { 1 },
+            rankValues = new[] { value }, valueFormat = "+{0:0}%", valueIsPercent = true,
         };
     }
 }

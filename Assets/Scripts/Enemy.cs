@@ -109,10 +109,20 @@ public class Enemy : MonoBehaviour
         OnBallHit(collision);
     }
 
-    /// <summary>Applies fractional skill damage without awarding points for each damage tick.</summary>
-    public void ApplySkillDamage(float amount)
+    /// <summary>
+    /// A hit from a ball skill (shatter, bleed, afterimage, shard) worth a fraction of a ball
+    /// hit: 1 is a full hit's damage or hit score. The fractions of score add up between hits.
+    /// </summary>
+    public void ApplySkillHit(float damageFraction, float scoreFraction, bool canCrit)
     {
-        ApplyDamage(amount * UpgradeManager.CurrentDamageMultiplier, 0, false, false);
+        if (health <= 0f)
+            return;
+
+        if (scoreFraction > 0f && ScoreManager.Instance != null)
+            ScoreManager.Instance.AddFractionalScore(hitPoints * scoreFraction, canCrit);
+
+        if (damageFraction > 0f)
+            ApplyDamage(damageFraction * UpgradeManager.CurrentDamageMultiplier, 0, false, false);
     }
 
     /// <summary>Called on every ball hit, after the damage and score. Variants add their effect here.</summary>

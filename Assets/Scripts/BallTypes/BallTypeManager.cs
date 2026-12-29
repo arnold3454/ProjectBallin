@@ -1,14 +1,15 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// Every ball is the bouncy default ball. The start screen offers three ball types that each
-/// add an ability on the ability key (E): Split duplicates the ball, Glass shatters it into
-/// pieces that hit everything nearby, and Booster fires it along a circling arrow. This holds
-/// the choice for the rest of the game: points multiplier, weight, speed, looks, and abilities.
-/// The game is paused until a ball is chosen.
+/// Every ball is the bouncy default ball. Ball types add abilities to it: Burst fires it along
+/// a circling arrow, Glass shatters it to hit everything nearby, and Split duplicates it. With
+/// the skill tree, ball types are bought as nodes and each one takes the next number key in the
+/// order it was unlocked; the tree's other nodes tune and combine the abilities. Scenes without
+/// the tree keep the start screen, where one ball type is chosen for the run and uses E.
 /// </summary>
 public class BallTypeManager : MonoBehaviour
 {
@@ -17,37 +18,45 @@ public class BallTypeManager : MonoBehaviour
     /// <summary>True while the start screen is up. Gameplay scripts should ignore input until it clears.</summary>
     public static bool IsSelecting { get; private set; }
 
-    /// <summary>Key for the Split Ball skill-tree ability when the chosen ball's own ability already uses E.</summary>
-    public const Key SkillSplitKey = Key.R;
-
     [Header("Default Ball")]
-    [Tooltip("The bouncy ball every run starts with. Its stats apply to every ball, and the chosen type's multipliers stack on top.")]
+    [Tooltip("The bouncy ball every run starts with. Its stats apply to every ball, and a chosen type's multipliers stack on top.")]
     [SerializeField] private BallTypeInfo defaultBall;
 
+    [Header("Controls")]
+    [Tooltip("Ability keys for skill-tree ball types, in the order the ball types were unlocked.")]
+    [SerializeField] private Key[] abilityKeys = { Key.Digit1, Key.Digit2, Key.Digit3 };
+
     [Header("Split Ball")]
-    [Tooltip("Seconds between splits for the Split ball or the Split Ball skill-tree ability. Editable in the Inspector.")]
+    [Tooltip("Seconds between splits. Editable in the Inspector.")]
     [SerializeField, Min(0f)] private float splitCooldown = 3f;
-    [Tooltip("The Split ball can't duplicate while this many balls are already on the table.")]
+    [Tooltip("Balls can't split while this many balls are already on the table.")]
     [SerializeField, Min(2)] private int maxBalls = 8;
 
     [Header("Audio")]
     [Tooltip("Plays the ball-type sounds. Lives on its own child object so other managers on this object don't pick it up.")]
     [SerializeField] private AudioSource audioSource;
-    [Tooltip("Played when the player activates the Split ball's ability and a ball actually splits.")]
+    [Tooltip("Played when a ball actually splits.")]
     [SerializeField] private AudioClip splitSound;
     [SerializeField, Range(0f, 1f)] private float splitVolume = 1f;
 
     [Header("Glass Ball")]
-    [Tooltip("Seconds between uses of the Glass Ball skill-tree ability (Q). The Glass ball type's own shatter has no cooldown: it uses up the ball.")]
-    [SerializeField, Min(0f)] private float glassCooldown = 10f;
-    [SerializeField] private GameObject glassPiecesPrefab;
-    [Tooltip("Initial launch speed for the eight Glass Ball pieces, in units per second.")]
-    [SerializeField, Min(0f)] private float glassPiecesLaunchSpeed = 8f;
-    [Tooltip("The ring that marks the ball the next shatter will break. Starts disabled; turned on when Glass is chosen.")]
+    [Tooltip("How far from the ball a shatter reaches, in world units, before Bigger Pane.")]
+    [SerializeField, Min(0f)] private float glassShatterRadius = 9f;
+    [Tooltip("The ring that flashes out to the edge of a shatter. Under this object in the hierarchy.")]
+    [SerializeField] private GlassShatterBlast glassShatterBlast;
+    [Tooltip("The ring that marks the ball the next shatter will break. Starts disabled; turned on once Glass is owned.")]
     [SerializeField] private GlassShatterHighlight glassShatterHighlight;
+    [Tooltip("The shards Shatter Shrapnel launches from a shatter.")]
+    [SerializeField] private GameObject glassPiecesPrefab;
+    [Tooltip("Launch speed of the Shatter Shrapnel shards, in units per second.")]
+    [SerializeField, Min(0f)] private float glassPiecesLaunchSpeed = 8f;
+    [Tooltip("Seconds between the tics of Shard Slice's bleed.")]
+    [SerializeField, Min(0.05f)] private float bleedTickInterval = 1f;
+    [Tooltip("Share of a ball hit's damage and score each bleed tic deals. 0.05 = 5%.")]
+    [SerializeField, Range(0f, 1f)] private float bleedTickFraction = 0.05f;
 
-    [Header("Booster Ball")]
-    [Tooltip("Seconds between boosts. Boosts are unlimited.")]
+    [Header("Burst Ball")]
+    [Tooltip("Seconds between boosts for a ball chosen on the start screen. With the skill tree the Burst Ball node sets the cooldown.")]
     [SerializeField, Min(0f)] private float boosterCooldown = 5f;
     [Tooltip("Speed the ball is fired at along the arrow, in units per second, before speed upgrades. A ball already moving faster keeps its speed.")]
     [SerializeField, Min(0f)] private float boosterLaunchSpeed = 35f;
@@ -55,26 +64,29 @@ public class BallTypeManager : MonoBehaviour
     [SerializeField] private float boosterArrowSpinSpeed = 180f;
 
     [Header("UI")]
-    [Tooltip("The start screen, under this object in the hierarchy.")]
-    [SerializeField] private BallTypeSelectScreen screen;
     [Tooltip("The ability status label, under this object in the hierarchy.")]
     [SerializeField] private BallTypeSplitHud splitHud;
+    [Tooltip("Optional start screen for scenes without the skill tree. Leave empty where ball types are bought in the tree.")]
+    [SerializeField] private BallTypeSelectScreen screen;
     [Tooltip("The start-screen choices in card order: keys 1, 2 and 3. Don't include the default ball.")]
     [SerializeField] private BallTypeInfo[] ballTypes;
 
+    private static readonly Color ReadyColor = new Color(0.55f, 0.7f, 1f);
+    private static readonly Color WaitingColor = new Color(0.6f, 0.6f, 0.65f);
+
+    private readonly List<BallType> chosenAbilities = new List<BallType>(1);
+    private readonly HashSet<UnityEngine.Object> shatterTargets = new HashSet<UnityEngine.Object>();
     private BallTypeInfo current;
     private Material ballMaterial;
     private Color ballMaterialColor;
     private PhysicsMaterial ballPhysicsMaterial;
     private float nextSplitTime;
-    private float nextGlassTime;
     private float nextBoostTime;
     private int splitsUsed;
+    private int shattersUsed;
     private bool choiceMade;
-    private const Key SkillGlassKey = Key.Q;
-    private const int GlassPieceCount = 8;
 
-    /// <summary>The ball being played: the chosen type, or the default ball before a choice is made.</summary>
+    /// <summary>The ball being played: the type chosen on the start screen, or the default ball.</summary>
     public BallTypeInfo Current => current != null ? current : defaultBall;
 
     // Static so callers needn't null-check the manager. Scenes without one play the prefab ball as-is.
@@ -82,10 +94,34 @@ public class BallTypeManager : MonoBehaviour
     public static float WeightMultiplier => Instance != null ? Instance.Combined(t => t.WeightMultiplier) : 1f;
     public static float SpeedMultiplier => Instance != null ? Instance.Combined(t => t.SpeedMultiplier) : 1f;
 
-    /// <summary>True when the Booster ball's ability is off cooldown. The arrows dim while it recharges.</summary>
+    /// <summary>True when the Burst ability is off cooldown. The arrows dim while it recharges.</summary>
     public static bool BoostReady => Instance != null && Time.time >= Instance.nextBoostTime;
 
     public static float BoosterArrowSpinSpeed => Instance != null ? Instance.boosterArrowSpinSpeed : 180f;
+
+    /// <summary>True when the Glass ability has a shatter left for the balls in play.</summary>
+    public static bool ShatterReady => Instance != null && Instance.shattersUsed < Instance.ShattersPerBall;
+
+    /// <summary>The ball types with a working ability, in ability-key order.</summary>
+    private IReadOnlyList<BallType> Abilities =>
+        SkillTreeManager.IsSkillTreeActive ? SkillTreeManager.BallUnlockOrder : chosenAbilities;
+
+    private float BurstCooldown =>
+        SkillTreeManager.IsSkillTreeActive ? SkillTreeManager.Value(SkillEffect.BurstBall) : boosterCooldown;
+
+    private int ShattersPerBall =>
+        SkillTreeManager.IsSkillTreeActive ? Mathf.RoundToInt(SkillTreeManager.Value(SkillEffect.GlassBall)) : 1;
+
+    private int SplitsPerBall
+    {
+        get
+        {
+            if (SkillTreeManager.IsSkillTreeActive)
+                return Mathf.RoundToInt(SkillTreeManager.Value(SkillEffect.SplitBall));
+
+            return UpgradeManager.Instance != null ? UpgradeManager.Instance.SplitsPerBall : UpgradeManager.BaseSplitsPerBall;
+        }
+    }
 
     private void Awake()
     {
@@ -97,9 +133,9 @@ public class BallTypeManager : MonoBehaviour
 
         Instance = this;
 
-        if (screen == null || splitHud == null)
+        if (splitHud == null)
         {
-            Debug.LogError("BallTypeManager is missing its selection screen or split HUD reference. Both sit under this object in the hierarchy.", this);
+            Debug.LogError("BallTypeManager is missing its split HUD reference. It sits under this object in the hierarchy.", this);
             enabled = false;
             return;
         }
@@ -107,14 +143,22 @@ public class BallTypeManager : MonoBehaviour
         if (audioSource == null)
             Debug.LogWarning("BallTypeManager has no Audio Source assigned, so the split sound won't play.", this);
 
-        if (!ValidateBallTypes())
+        if (glassShatterBlast == null)
+            Debug.LogWarning("BallTypeManager has no Glass Shatter Blast assigned, so shatters have no flash.", this);
+
+        if (!ValidateDefaultBall())
         {
             enabled = false;
-            screen.Hide();
+            if (screen != null)
+                screen.Hide();
             return;
         }
 
-        if (!screen.Initialize(ballTypes, Select))
+        // No start screen: ball types are bought in the skill tree and the run starts at once.
+        if (screen == null)
+            return;
+
+        if (!ValidateBallTypes() || !screen.Initialize(ballTypes, Select))
         {
             Debug.LogError("BallTypeManager could not initialize its selection screen.", this);
             enabled = false;
@@ -192,19 +236,13 @@ public class BallTypeManager : MonoBehaviour
 
         choiceMade = true;
         current = selected;
+        chosenAbilities.Clear();
+        chosenAbilities.Add(selected.Type);
 
         foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
             ApplyTo(ball, defaultWeight);
 
-        // Show which ball the next shatter would break.
-        if (selected.Type == BallType.Glass)
-        {
-            if (glassShatterHighlight != null)
-                glassShatterHighlight.enabled = true;
-            else
-                Debug.LogWarning("BallTypeManager has no Glass Shatter Highlight assigned, so the shatter target isn't marked.", this);
-        }
-
+        RefreshGlassHighlight();
         screen.Hide();
         StartCoroutine(BeginPlay());
     }
@@ -212,14 +250,14 @@ public class BallTypeManager : MonoBehaviour
     private IEnumerator BeginPlay()
     {
         // Resume a frame later so the click or key that made the choice can't also be read by
-        // other scripts (the 1-3 keys use items) once time starts again.
+        // other scripts once time starts again.
         yield return null;
 
         IsSelecting = false;
         Time.timeScale = 1f;
     }
 
-    /// <summary>Gives a freshly spawned ball the look, physics and ability of the chosen type.</summary>
+    /// <summary>Gives a freshly spawned ball the look, physics and abilities of the run so far.</summary>
     public static void Apply(GameObject ball)
     {
         if (Instance != null)
@@ -247,33 +285,55 @@ public class BallTypeManager : MonoBehaviour
         if (ball.TryGetComponent(out Collider ballCollider))
             ApplyBounciness(ballCollider);
 
-        // The Ball prefab carries the arrow, switched off until Booster is chosen.
-        if (info.Type == BallType.Booster)
-        {
-            if (ball.TryGetComponent(out BoosterBallArrow booster))
-                booster.enabled = true;
-            else
-                Debug.LogWarning($"Ball '{ball.name}' has no BoosterBallArrow, so it gets no Booster arrow.", ball);
-        }
+        ApplyBurstArrow(ball);
+    }
+
+    /// <summary>The Ball prefab carries the arrow, switched off until the Burst ability is owned.</summary>
+    private void ApplyBurstArrow(GameObject ball)
+    {
+        if (!Owns(BallType.Booster))
+            return;
+
+        if (ball.TryGetComponent(out BoosterBallArrow booster))
+            booster.enabled = true;
+        else
+            Debug.LogWarning($"Ball '{ball.name}' has no BoosterBallArrow, so it gets no Burst arrow.", ball);
     }
 
     /// <summary>
-    /// Refreshes skills on balls that already exist after a tree purchase. Impact skills need
-    /// nothing here: the Ball prefab's BallSkillEffects checks what is unlocked on each hit.
+    /// Brings balls that already exist up to date after a skill-tree purchase. Contact skills
+    /// need nothing here: the Ball prefab's BallSkillEffects checks what is owned on each hit.
     /// </summary>
     public void RefreshSkillEffects()
     {
-        if (ballPhysicsMaterial != null)
+        foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
+            ApplyBurstArrow(ball);
+
+        RefreshGlassHighlight();
+    }
+
+    /// <summary>Shows which ball the next shatter would break, once the Glass ability is owned.</summary>
+    private void RefreshGlassHighlight()
+    {
+        if (!Owns(BallType.Glass))
+            return;
+
+        if (glassShatterHighlight != null)
+            glassShatterHighlight.enabled = true;
+        else
+            Debug.LogWarning("BallTypeManager has no Glass Shatter Highlight assigned, so the shatter target isn't marked.", this);
+    }
+
+    private bool Owns(BallType type)
+    {
+        IReadOnlyList<BallType> abilities = Abilities;
+        for (int i = 0; i < abilities.Count; i++)
         {
-            Destroy(ballPhysicsMaterial);
-            ballPhysicsMaterial = null;
+            if (abilities[i] == type)
+                return true;
         }
 
-        foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
-        {
-            if (ball.TryGetComponent(out Collider ballCollider))
-                ApplyBounciness(ballCollider);
-        }
+        return false;
     }
 
     /// <summary>The default ball's stat, times the chosen type's once one is picked.</summary>
@@ -287,19 +347,14 @@ public class BallTypeManager : MonoBehaviour
 
     private void ApplyBounciness(Collider ballCollider)
     {
-        float typeBounciness = current != null && current.Bounciness >= 0f
+        float bounciness = current != null && current.Bounciness >= 0f
             ? current.Bounciness
             : defaultBall != null ? defaultBall.Bounciness : -1f;
 
-        float skillMultiplier = SkillTreeManager.BouncinessMultiplier;
-        if (typeBounciness < 0f && Mathf.Approximately(skillMultiplier, 1f))
+        if (bounciness < 0f)
             return;
 
-        float baseBounciness = typeBounciness >= 0f
-            ? typeBounciness
-            : ballCollider.sharedMaterial != null ? ballCollider.sharedMaterial.bounciness : 0f;
-        float bounciness = Mathf.Clamp01(baseBounciness * skillMultiplier);
-
+        bounciness = Mathf.Clamp01(bounciness);
         if (ballPhysicsMaterial == null || !Mathf.Approximately(ballPhysicsMaterial.bounciness, bounciness))
         {
             if (ballPhysicsMaterial != null)
@@ -358,127 +413,173 @@ public class BallTypeManager : MonoBehaviour
 
     private void UpdateAbilities()
     {
-        BallType type = current != null ? current.Type : BallType.Default;
-        bool skillSplit = SkillTreeManager.SplitUnlocked;
-        bool splitActive = type == BallType.Split || skillSplit;
-        // The Split ball splits on E. Any other ball already uses E, so the skill-tree split moves to R.
-        Key splitKey = type == BallType.Split ? BallTypeInfo.AbilityKey : SkillSplitKey;
-        bool glassBall = type == BallType.Glass;
-        bool skillGlass = SkillTreeManager.GlassUnlocked;
-        bool boosterBall = type == BallType.Booster;
-        bool active = splitActive || glassBall || skillGlass || boosterBall;
-        if (splitHud != null)
-            splitHud.SetVisible(active);
+        IReadOnlyList<BallType> abilities = Abilities;
 
-        if (!active || Time.timeScale <= 0f)
+        // Hidden while the game is paused, so it doesn't sit on top of the skill tree or a menu.
+        bool active = abilities.Count > 0 && Time.timeScale > 0f;
+        splitHud.SetVisible(active);
+
+        if (!active)
             return;
 
-        // Splits are per ball: once nothing is in play, the next ball launched gets a fresh set.
-        int ballsInPlay = CountBallsInPlay();
-        if (ballsInPlay == 0)
+        // Uses are per ball: once nothing is in play, the next ball launched gets a fresh set.
+        bool hasBallInPlay = CountBallsInPlay() > 0;
+        if (!hasBallInPlay)
+        {
             splitsUsed = 0;
+            shattersUsed = 0;
+        }
 
-        int splitsPerBall = UpgradeManager.Instance != null ? UpgradeManager.Instance.SplitsPerBall : UpgradeManager.BaseSplitsPerBall;
-        int splitsLeft = Mathf.Max(0, splitsPerBall - splitsUsed);
-        float splitWait = nextSplitTime - Time.time;
-        float glassWait = nextGlassTime - Time.time;
-        float boostWait = nextBoostTime - Time.time;
-        bool hasBallInPlay = ballsInPlay > 0;
-        string status = "";
-        bool abilityReady = false;
-        Key abilityKey = BallTypeInfo.AbilityKey;
-
-        if (splitActive)
+        for (int slot = 0; slot < abilities.Count; slot++)
         {
-            if (!skillSplit && splitsLeft <= 0)
+            Key key = KeyFor(slot);
+            if (Keyboard.current == null || key == Key.None || !Keyboard.current[key].wasPressedThisFrame)
+                continue;
+
+            switch (abilities[slot])
             {
-                status = $"[{splitKey}] No splits left this ball";
-            }
-            else if (splitWait > 0f)
-            {
-                status = skillSplit
-                    ? $"[{splitKey}] Split in {splitWait:0.0}s"
-                    : $"[{splitKey}] Split in {splitWait:0.0}s  ({splitsLeft} left)";
-            }
-            else
-            {
-                status = skillSplit
-                    ? $"[{splitKey}] Split ready"
-                    : $"[{splitKey}] Split ready  ({splitsLeft} left)";
-                abilityReady = true;
+                case BallType.Booster:
+                    UseBurst();
+                    break;
+                case BallType.Glass:
+                    UseGlass();
+                    break;
+                case BallType.Split:
+                    UseSplit();
+                    break;
             }
         }
 
-        if (glassBall)
+        string status = string.Empty;
+        bool anyReady = false;
+        for (int slot = 0; slot < abilities.Count; slot++)
         {
-            AppendLine(ref status, hasBallInPlay
-                ? $"[{abilityKey}] Shatter ready"
-                : $"[{abilityKey}] Launch a ball to shatter");
-            abilityReady |= hasBallInPlay;
+            string line = DescribeAbility(abilities[slot], KeyLabel(KeyFor(slot)), hasBallInPlay, out bool ready);
+            status = status.Length > 0 ? status + "\n" + line : line;
+            anyReady |= ready;
         }
 
-        if (boosterBall)
-        {
-            if (boostWait > 0f)
-            {
-                AppendLine(ref status, $"[{abilityKey}] Boost in {boostWait:0.0}s");
-            }
-            else
-            {
-                AppendLine(ref status, hasBallInPlay
-                    ? $"[{abilityKey}] Boost ready"
-                    : $"[{abilityKey}] Launch a ball to boost");
-                abilityReady |= hasBallInPlay;
-            }
-        }
-
-        if (skillGlass)
-        {
-            if (glassWait > 0f)
-            {
-                AppendLine(ref status, $"[{SkillGlassKey}] Shatter in {glassWait:0.0}s");
-            }
-            else
-            {
-                AppendLine(ref status, hasBallInPlay
-                    ? $"[{SkillGlassKey}] Shatter ready"
-                    : $"[{SkillGlassKey}] No ball in play");
-                abilityReady |= hasBallInPlay;
-            }
-        }
-
-        splitHud.SetStatus(
-            status,
-            abilityReady ? new Color(0.55f, 0.7f, 1f) : new Color(0.6f, 0.6f, 0.65f));
-
-        if (Keyboard.current == null)
-            return;
-
-        if (splitActive && (skillSplit || splitsLeft > 0) && splitWait <= 0f &&
-            Keyboard.current[splitKey].wasPressedThisFrame &&
-            GameObject.FindGameObjectsWithTag("Ball").Length < maxBalls &&
-            BallSplitter.TrySplit())
-        {
-            nextSplitTime = Time.time + splitCooldown;
-            if (!skillSplit)
-                splitsUsed++;
-            PlaySplitSound();
-        }
-
-        // The Glass ball's shatter uses the ball up, which is its once-per-ball limit.
-        if (glassBall && Keyboard.current[abilityKey].wasPressedThisFrame)
-            TryShatterFastestBall();
-
-        if (boosterBall && boostWait <= 0f && Keyboard.current[abilityKey].wasPressedThisFrame && BoostBallsInPlay())
-            nextBoostTime = Time.time + boosterCooldown;
-
-        if (skillGlass && glassWait <= 0f && Keyboard.current[SkillGlassKey].wasPressedThisFrame && TryShatterFastestBall())
-            nextGlassTime = Time.time + glassCooldown;
+        splitHud.SetStatus(status, anyReady ? ReadyColor : WaitingColor);
     }
 
-    private static void AppendLine(ref string status, string line)
+    /// <summary>Skill-tree ball types use the number keys in unlock order. A start-screen ball uses E.</summary>
+    private Key KeyFor(int slot)
     {
-        status = status.Length > 0 ? status + "\n" + line : line;
+        if (!SkillTreeManager.IsSkillTreeActive)
+            return BallTypeInfo.AbilityKey;
+
+        return abilityKeys != null && slot < abilityKeys.Length ? abilityKeys[slot] : Key.None;
+    }
+
+    private static string KeyLabel(Key key)
+    {
+        if (key == Key.None)
+            return "-";
+
+        return Keyboard.current != null ? Keyboard.current[key].displayName : key.ToString();
+    }
+
+    private string DescribeAbility(BallType type, string key, bool hasBallInPlay, out bool ready)
+    {
+        ready = false;
+
+        switch (type)
+        {
+            case BallType.Booster:
+            {
+                float wait = nextBoostTime - Time.time;
+                if (wait > 0f)
+                    return $"[{key}] Burst in {wait:0.0}s";
+
+                ready = hasBallInPlay;
+                return hasBallInPlay ? $"[{key}] Burst ready" : $"[{key}] Launch a ball to burst";
+            }
+
+            case BallType.Glass:
+            {
+                int left = Mathf.Max(0, ShattersPerBall - shattersUsed);
+                if (left <= 0)
+                    return $"[{key}] No shatters left this ball";
+
+                ready = hasBallInPlay;
+                return hasBallInPlay ? $"[{key}] Shatter ready  ({left} left)" : $"[{key}] Launch a ball to shatter";
+            }
+
+            case BallType.Split:
+            {
+                int left = Mathf.Max(0, SplitsPerBall - splitsUsed);
+                if (left <= 0)
+                    return $"[{key}] No splits left this ball";
+
+                float wait = nextSplitTime - Time.time;
+                if (wait > 0f)
+                    return $"[{key}] Split in {wait:0.0}s  ({left} left)";
+
+                ready = hasBallInPlay;
+                return hasBallInPlay ? $"[{key}] Split ready  ({left} left)" : $"[{key}] Launch a ball to split";
+            }
+
+            default:
+                return string.Empty;
+        }
+    }
+
+    private void UseBurst()
+    {
+        if (Time.time < nextBoostTime || !BoostBallsInPlay())
+            return;
+
+        nextBoostTime = Time.time + BurstCooldown;
+
+        // Potential Recovery: the Burst gives some nudge stamina back.
+        float recovery = SkillTreeManager.Value(SkillEffect.PotentialRecovery);
+        if (recovery > 0f && NudgeController.Instance != null)
+            NudgeController.Instance.RecoverStamina(recovery);
+    }
+
+    private void UseGlass()
+    {
+        Rigidbody ball = FindFastestBallInPlay();
+        if (ball == null)
+            return;
+
+        // With the Shatter Ball the final shatter leaves the ball on the table.
+        Shatter(ball, !SkillTreeManager.Has(SkillEffect.ShatterBall));
+    }
+
+    private void UseSplit()
+    {
+        if (Time.time < nextSplitTime)
+            return;
+
+        Rigidbody ball = FindFastestBallInPlay();
+        if (ball != null && Split(ball))
+            nextSplitTime = Time.time + splitCooldown;
+    }
+
+    /// <summary>Kinetic Transfer: a nudge takes a share of the full cooldown off a recharging Burst.</summary>
+    public void OnNudged()
+    {
+        float share = SkillTreeManager.Value(SkillEffect.KineticTransfer);
+        if (share > 0f && nextBoostTime > Time.time)
+            nextBoostTime -= BurstCooldown * share;
+    }
+
+    /// <summary>
+    /// A ball fired by a Burst has hit an obstacle or enemy. The Detonation Ball shatters it
+    /// there and the Splat Ball splits it, each using up one of the ability's uses.
+    /// </summary>
+    public void TriggerArmedContact(Rigidbody ball)
+    {
+        if (ball == null)
+            return;
+
+        bool shattered = SkillTreeManager.Has(SkillEffect.DetonationBall) && Shatter(ball, false);
+
+        // A shatter already splits the ball when the Shatter Ball is owned.
+        bool alreadySplit = shattered && SkillTreeManager.Has(SkillEffect.ShatterBall);
+        if (SkillTreeManager.Has(SkillEffect.SplatBall) && !alreadySplit)
+            Split(ball);
     }
 
     private void PlaySplitSound()
@@ -489,31 +590,106 @@ public class BallTypeManager : MonoBehaviour
         audioSource.PlayOneShot(splitSound, splitVolume);
     }
 
-    /// <summary>Fires every Booster ball in play along its arrow. Returns false if none was in play.</summary>
+    /// <summary>Fires every ball in play along its arrow. Returns false if none was in play.</summary>
     private bool BoostBallsInPlay()
     {
         float speedMultiplier = UpgradeManager.Instance != null ? UpgradeManager.Instance.BallSpeedMultiplier : 1f;
         speedMultiplier *= SpeedMultiplier;
         float speed = boosterLaunchSpeed * speedMultiplier;
 
+        // The combo balls act on the first thing a boosted ball hits.
+        bool arm = SkillTreeManager.Has(SkillEffect.DetonationBall) || SkillTreeManager.Has(SkillEffect.SplatBall);
+
         bool boosted = false;
         foreach (GameObject ball in GameObject.FindGameObjectsWithTag("Ball"))
         {
-            if (ball.TryGetComponent(out BoosterBallArrow booster) && booster.Boost(speed))
-                boosted = true;
+            if (!ball.TryGetComponent(out BoosterBallArrow booster) || !booster.Boost(speed))
+                continue;
+
+            boosted = true;
+            if (arm && ball.TryGetComponent(out BallSkillEffects effects))
+                effects.Arm();
         }
 
         return boosted;
     }
 
-    /// <summary>Breaks the fastest ball in play into Glass pieces. Returns false if nothing shattered.</summary>
-    private bool TryShatterFastestBall()
+    /// <summary>
+    /// Shatters a ball: everything within the blast takes a ball hit. Shard Slice makes what
+    /// was hit bleed, Shatter Shrapnel launches shards, and the Shatter Ball splits the ball.
+    /// Returns false if no shatter was left.
+    /// </summary>
+    /// <param name="destroyOnFinalUse">The Glass ball's last shatter uses the ball up. The combo balls' doesn't.</param>
+    private bool Shatter(Rigidbody ball, bool destroyOnFinalUse)
     {
-        Rigidbody ball = FindFastestBallInPlay();
-        if (ball == null || !TrySpawnGlassPieces(ball))
+        int left = ShattersPerBall - shattersUsed;
+        if (left <= 0)
             return false;
 
-        Destroy(ball.gameObject);
+        shattersUsed++;
+
+        Vector3 center = ball.position;
+        float radius = glassShatterRadius * (1f + SkillTreeManager.Value(SkillEffect.BiggerPane));
+        if (glassShatterBlast != null)
+            glassShatterBlast.Play(center, radius);
+
+        int bleedTicks = Mathf.RoundToInt(SkillTreeManager.Value(SkillEffect.ShardSlice));
+        shatterTargets.Clear();
+        foreach (Collider hit in Physics.OverlapSphere(center, radius, Physics.AllLayers, QueryTriggerInteraction.Collide))
+        {
+            if (!SkillTarget.TryGet(hit, out SkillTarget target) || !shatterTargets.Add(target.Owner))
+                continue;
+
+            target.Hit(1f, 1f, true);
+            if (bleedTicks > 0)
+                StartCoroutine(Bleed(target, bleedTicks));
+        }
+
+        // The split comes first: its new balls need the room the shards would be in.
+        if (SkillTreeManager.Has(SkillEffect.ShatterBall))
+            Split(ball);
+
+        int shards = Mathf.RoundToInt(SkillTreeManager.Value(SkillEffect.ShatterShrapnel));
+        if (shards > 0)
+            SpawnShrapnel(ball, shards);
+
+        if (left == 1 && destroyOnFinalUse)
+            Destroy(ball.gameObject);
+
+        return true;
+    }
+
+    /// <summary>Shard Slice: a stream of small hits that can't crit.</summary>
+    private IEnumerator Bleed(SkillTarget target, int ticks)
+    {
+        WaitForSeconds wait = new WaitForSeconds(bleedTickInterval);
+        for (int i = 0; i < ticks; i++)
+        {
+            yield return wait;
+            if (!target.IsValid)
+                yield break;
+
+            target.Hit(bleedTickFraction, bleedTickFraction, false);
+        }
+    }
+
+    /// <summary>Duplicates a ball, once or more with Further Division. Returns false if it couldn't split.</summary>
+    private bool Split(Rigidbody ball)
+    {
+        if (splitsUsed >= SplitsPerBall)
+            return false;
+
+        int room = maxBalls - GameObject.FindGameObjectsWithTag("Ball").Length;
+        if (room <= 0)
+            return false;
+
+        // Further Division's value is the number of extra balls. Without it a split adds one.
+        int copies = Mathf.Max(1, Mathf.RoundToInt(SkillTreeManager.Value(SkillEffect.FurtherDivision)));
+        if (!BallSplitter.TrySplit(ball, 0.1f, Mathf.Min(copies, room)))
+            return false;
+
+        splitsUsed++;
+        PlaySplitSound();
         return true;
     }
 
@@ -530,7 +706,7 @@ public class BallTypeManager : MonoBehaviour
         return count;
     }
 
-    private bool ValidateBallTypes()
+    private bool ValidateDefaultBall()
     {
         if (defaultBall == null)
         {
@@ -544,6 +720,11 @@ public class BallTypeManager : MonoBehaviour
             return false;
         }
 
+        return true;
+    }
+
+    private bool ValidateBallTypes()
+    {
         if (ballTypes == null || ballTypes.Length == 0)
         {
             Debug.LogError("BallTypeManager has no ball types to choose from.", this);
@@ -578,7 +759,7 @@ public class BallTypeManager : MonoBehaviour
         return true;
     }
 
-    /// <summary>The ball a shatter would break now: the fastest one rolling on the table, or null.</summary>
+    /// <summary>The ball a shatter or split would use now: the fastest one rolling on the table, or null.</summary>
     public static Rigidbody FindFastestBallInPlay()
     {
         Rigidbody fastest = null;
@@ -594,18 +775,19 @@ public class BallTypeManager : MonoBehaviour
         return fastest;
     }
 
-    private bool TrySpawnGlassPieces(Rigidbody sourceBall)
+    /// <summary>Shatter Shrapnel: shards fly out evenly around the ball until they hit something.</summary>
+    private void SpawnShrapnel(Rigidbody sourceBall, int count)
     {
         if (glassPiecesPrefab == null)
         {
-            Debug.LogError("BallTypeManager requires a Glass Pieces prefab to use the Glass Ball ability.", this);
-            return false;
+            Debug.LogError("BallTypeManager requires a Glass Pieces prefab for Shatter Shrapnel.", this);
+            return;
         }
 
         if (!glassPiecesPrefab.TryGetComponent(out BallPieceProjectile _))
         {
             Debug.LogError("The Glass Pieces prefab needs a Rigidbody and a BallPieceProjectile.", glassPiecesPrefab);
-            return false;
+            return;
         }
 
         Collider sourceCollider = sourceBall.GetComponent<Collider>();
@@ -613,9 +795,11 @@ public class BallTypeManager : MonoBehaviour
             ? Mathf.Max(sourceCollider.bounds.extents.x, sourceCollider.bounds.extents.z)
             : 0f;
 
-        for (int i = 0; i < GlassPieceCount; i++)
+        GameObject[] balls = GameObject.FindGameObjectsWithTag("Ball");
+        float startAngle = UnityEngine.Random.Range(0f, 2f * Mathf.PI);
+        for (int i = 0; i < count; i++)
         {
-            float angle = 2f * Mathf.PI * i / GlassPieceCount;
+            float angle = startAngle + 2f * Mathf.PI * i / count;
             Vector3 direction = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
             Vector3 spawnPosition = sourceBall.position + direction * sourceRadius;
             GameObject piece = Instantiate(glassPiecesPrefab, spawnPosition, Quaternion.identity);
@@ -626,11 +810,19 @@ public class BallTypeManager : MonoBehaviour
                 : 0f;
             piece.transform.position = sourceBall.position + direction * (sourceRadius + pieceRadius + 0.1f);
 
+            // Shards are after obstacles and enemies. They fly straight through the balls.
+            if (pieceCollider != null)
+            {
+                foreach (GameObject other in balls)
+                {
+                    if (other.TryGetComponent(out Collider ballCollider))
+                        Physics.IgnoreCollision(pieceCollider, ballCollider);
+                }
+            }
+
             Rigidbody pieceBody = piece.GetComponent<Rigidbody>(); // BallPieceProjectile requires one.
             pieceBody.linearVelocity = direction * glassPiecesLaunchSpeed;
             pieceBody.angularVelocity = Vector3.zero;
         }
-
-        return true;
     }
 }

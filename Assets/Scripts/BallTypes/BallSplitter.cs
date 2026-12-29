@@ -17,11 +17,13 @@ public static class BallSplitter
     /// <summary>Creates the requested number of twins, stopping if there is no safe spawn space.</summary>
     public static bool TrySplit(float spawnGap, int count)
     {
-        if (count <= 0)
-            return false;
+        return TrySplit(FindBallToSplit(), spawnGap, count);
+    }
 
-        Rigidbody source = FindBallToSplit();
-        if (source == null)
+    /// <summary>Splits the given ball, e.g. the one a skill-tree combo ball just hit something with.</summary>
+    public static bool TrySplit(Rigidbody source, float spawnGap, int count)
+    {
+        if (count <= 0 || source == null || source.isKinematic)
             return false;
 
         bool splitAny = false;

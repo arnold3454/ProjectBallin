@@ -6,6 +6,9 @@ public class Bouncer : MonoBehaviour
     [Header("Bounce Settings")]
     [SerializeField] private float accelerationForce = 2f;
 
+    /// <summary>Points a ball scores for hitting a bumper.</summary>
+    private const int HitScore = 1;
+
     private BallHitboxTrigger hitboxTrigger;
 
     private void Awake()
@@ -27,11 +30,14 @@ public class Bouncer : MonoBehaviour
             hitboxTrigger.BallHit -= BounceBall;
     }
 
-    /// <summary>A Glass ball piece hit the bumper. It scores like a ball hit; the piece breaks, so nothing bounces.</summary>
-    public void RegisterPieceHit()
+    /// <summary>
+    /// A ball skill (shatter, bleed, afterimage, shard) hit the bumper. It scores a fraction of
+    /// a ball hit and nothing bounces.
+    /// </summary>
+    public void RegisterSkillHit(float scoreFraction, bool canCrit)
     {
-        if (ScoreManager.Instance != null)
-            ScoreManager.Instance.AddScore(1);
+        if (scoreFraction > 0f && ScoreManager.Instance != null)
+            ScoreManager.Instance.AddFractionalScore(HitScore * scoreFraction, canCrit);
     }
 
     private void BounceBall(Collider ballCollider)
@@ -40,7 +46,7 @@ public class Bouncer : MonoBehaviour
         if (ballBody == null)
             return;
 
-        ScoreManager.Instance.AddScore(1);
+        ScoreManager.Instance.AddScore(HitScore);
 
         Collider bouncerCollider = GetComponent<Collider>();
         Vector3 bouncerCenter = bouncerCollider != null

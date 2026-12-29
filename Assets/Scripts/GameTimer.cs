@@ -50,7 +50,7 @@ get; private set;
 private AudioSource audioSource;
 private bool hasPlayedTimeWarning;
 private float timerCapacity;
-private float RoundStartingTime => Mathf.Max(0f, startingTime + SkillTreeManager.AdditionalTime);
+private float RoundStartingTime => Mathf.Max(0f, startingTime);
 
 private void Awake()
     {

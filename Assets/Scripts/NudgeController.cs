@@ -41,16 +41,16 @@ public class NudgeController : MonoBehaviour
     private bool isTilted;
 
     // Upgrades (UpgradeManager): Nudge Stamina adds nudges before the tilt, Nudge Strength
-    // shoves harder but builds more tilt per nudge.
-    private float MaxTilt => tiltThreshold + tiltPerNudge *
-        ((UpgradeManager.Instance != null ? UpgradeManager.Instance.NudgeStaminaBonus : 0) +
-         SkillTreeManager.NudgeStaminaBonus);
+    // shoves harder but builds more tilt per nudge. The skill tree's nodes are percentages:
+    // stamina widens the tilt meter and strength shoves harder at no extra cost.
+    private float MaxTilt => (tiltThreshold + tiltPerNudge *
+        (UpgradeManager.Instance != null ? UpgradeManager.Instance.NudgeStaminaBonus : 0)) *
+        SkillTreeManager.NudgeStaminaMultiplier;
     private float TiltPerNudge => tiltPerNudge *
-        (UpgradeManager.Instance != null ? UpgradeManager.Instance.NudgeCostMultiplier : 1f) *
-        SkillTreeManager.NudgeCostMultiplier;
+        (UpgradeManager.Instance != null ? UpgradeManager.Instance.NudgeCostMultiplier : 1f);
     private float StrengthMultiplier =>
         (UpgradeManager.Instance != null ? UpgradeManager.Instance.NudgeStrengthMultiplier : 1f) *
-        (1f + SkillTreeManager.NudgeStrengthBonus);
+        SkillTreeManager.NudgeStrengthMultiplier;
     private float lastTiltSoundTime = -999f;
     private Vector3 cameraRestLocalPosition;
     private Coroutine cameraShakeRoutine;
@@ -115,6 +115,23 @@ public class NudgeController : MonoBehaviour
 
         StartCoroutine(ShakeBalls(direction));
         StartCameraShake();
+
+        // Kinetic Transfer (skill tree): a nudge shortens a recharging Burst.
+        if (BallTypeManager.Instance != null)
+            BallTypeManager.Instance.OnNudged();
+    }
+
+    /// <summary>
+    /// Potential Recovery (skill tree): gives back a share of the full tilt meter. Does nothing
+    /// while the table is tilted; the lock runs its course.
+    /// </summary>
+    public void RecoverStamina(float fraction)
+    {
+        if (isTilted || fraction <= 0f || currentTilt <= 0f)
+            return;
+
+        currentTilt = Mathf.Max(0f, currentTilt - MaxTilt * fraction);
+        UpdateTiltMeter();
     }
 
     /// <summary>Nudges left or right at random, as if the player had hit one of the shift keys.</summary>
