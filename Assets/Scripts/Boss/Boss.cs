@@ -181,11 +181,20 @@ public class Boss : MonoBehaviour
             hasTreeCritical);
     }
 
-    /// <summary>Applies fractional skill damage without awarding points for each damage tick.</summary>
-    public void ApplySkillDamage(float amount)
+    /// <summary>
+    /// A hit from a ball skill (shatter, bleed, afterimage, shard) worth a fraction of a ball
+    /// hit: 1 is a full hit's damage or hit score. The fractions of score add up between hits.
+    /// </summary>
+    public void ApplySkillHit(float damageFraction, float scoreFraction, bool canCrit)
     {
-        if (amount > 0f)
-            ApplyDamage(amount, 0, false, false);
+        if (IsDead)
+            return;
+
+        if (scoreFraction > 0f && ScoreManager.Instance != null)
+            ScoreManager.Instance.AddFractionalScore(hitPoints * scoreFraction, canCrit);
+
+        if (damageFraction > 0f)
+            ApplyDamage(damageFraction, 0, false, false);
     }
 
     private void ApplyDamage(float baseDamage, int hitScore, bool critical, bool forceCriticalScore)

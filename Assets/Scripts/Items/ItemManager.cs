@@ -24,7 +24,7 @@ public class ItemManager : MonoBehaviour
 
     [Header("Controls")]
     [Tooltip("Key that uses each slot's item, in slot order.")]
-    [SerializeField] private Key[] slotKeys = { Key.Digit1, Key.Digit2, Key.Digit3 };
+    [SerializeField] private Key[] slotKeys = { Key.Z, Key.X, Key.C };
 
     [Header("Audio")]
     [Tooltip("Played when the player uses an item.")]
@@ -122,7 +122,7 @@ public class ItemManager : MonoBehaviour
         return true;
     }
 
-    /// <summary>Name of the key that uses the given slot, e.g. "1".</summary>
+    /// <summary>Name of the key that uses the given slot, e.g. "Z".</summary>
     public string GetKeyLabel(int slot)
     {
         if (slot < 0 || slot >= slotKeys.Length || slotKeys[slot] == Key.None)

@@ -14,9 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::BallTypeInfo
   type: 2
   displayName: Split Ball
-  flavor: A ball specializing in multiplying. This deep blue ball will allow the
-    player to duplicate it after the player activates it (press E). Its weight and
-    speed are the same as regular pinball.
+  flavor: "A ball that multiplies. Press E to split it; every new ball has the same traits as the original. One split per ball until you upgrade it."
   color: {r: 0.05, g: 0.14, b: 0.68, a: 1}
   pointsMultiplier: 0.5
   weightMultiplier: 1

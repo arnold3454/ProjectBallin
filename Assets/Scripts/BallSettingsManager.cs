@@ -24,8 +24,11 @@ public class BallSettingsManager : MonoBehaviour
     public float CurrentSize => currentSize;
     public float CurrentWeight => currentWeight;
 
-    /// <summary>The weight balls actually get: the player's setting scaled by any Heavy Ball upgrades.</summary>
-    public float EffectiveWeight => currentWeight * (UpgradeManager.Instance != null ? UpgradeManager.Instance.BallWeightMultiplier : 1f);
+    /// <summary>The weight balls actually get: the player's setting scaled by any Heavy Ball upgrades and the ball type.</summary>
+    public float EffectiveWeight => WeightFor(currentWeight);
+
+    private static float WeightFor(float setting) =>
+        setting * (UpgradeManager.Instance != null ? UpgradeManager.Instance.BallWeightMultiplier : 1f) * BallTypeManager.WeightMultiplier;
 
     /// <summary>Re-applies the weight to balls already in play, e.g. after an upgrade.</summary>
     public void RefreshWeight() => ApplyWeightToExistingBalls(currentWeight);
@@ -169,7 +172,7 @@ public class BallSettingsManager : MonoBehaviour
             Rigidbody rb = ball.GetComponent<Rigidbody>();
             if (rb != null)
             {
-                rb.mass = massValue * (UpgradeManager.Instance != null ? UpgradeManager.Instance.BallWeightMultiplier : 1f) * BallTypeManager.WeightMultiplier;
+                rb.mass = WeightFor(massValue);
             }
         }
     }

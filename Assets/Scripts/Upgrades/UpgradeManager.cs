@@ -177,7 +177,7 @@ public class UpgradeManager : MonoBehaviour
     /// Damage a ball hit deals to enemies and the boss, as a multiple of the base. Follows the
     /// score multipliers only: the flat bonus point and crits don't make hits harder.
     /// </summary>
-    public float DamageMultiplier => ScoreMultiplier * FlatMultiplier * SkillTreeManager.DamageMultiplier;
+    public float DamageMultiplier => ScoreMultiplier * FlatMultiplier;
 
     /// <summary>Static so hit code needn't null-check the manager. 1 without one in the scene.</summary>
     public static float CurrentDamageMultiplier => Instance != null ? Instance.DamageMultiplier : 1f;

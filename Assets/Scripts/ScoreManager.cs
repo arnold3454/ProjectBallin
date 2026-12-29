@@ -29,6 +29,7 @@ public int TotalEarned { get; private set; }
 
 private AudioSource audioSource;
 private float scoreRemainder;
+private float skillScoreRemainder;
 
 private void Awake()
     {
@@ -88,6 +89,24 @@ ScoreChanged?.Invoke(CurrentScore);
 if (crit)
 CritScored?.Invoke(amount);
     }
+
+/// <summary>
+/// Adds score from a skill effect that is worth less than a whole point at a time (a bleed tic,
+/// a shard, half of a ball-on-ball hit). The fraction left over carries to the next one.
+/// </summary>
+public void AddFractionalScore(float amount, bool canCrit)
+{
+if (amount <= 0f)
+return;
+
+skillScoreRemainder += amount;
+int whole = Mathf.FloorToInt(skillScoreRemainder);
+if (whole <= 0)
+return;
+
+skillScoreRemainder -= whole;
+AddScore(whole, canCrit ? (bool?)null : false);
+}
 
 /// <summary>
 /// Takes points off the score, e.g. for a shop purchase. Returns false and changes nothing
